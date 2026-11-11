@@ -1,0 +1,2 @@
+set_label,n_nodes,n_edges,k_max,k_mean,C,C_RW,C_RA,E,E_RW,E_RA,assortativity,n_components,largest_component,small_world
+Pirro2,817,1529,75,3.743,0.1452,0.04157,0.00409,0.1707,0.2553,0.1993,-0.2702,26,762,True

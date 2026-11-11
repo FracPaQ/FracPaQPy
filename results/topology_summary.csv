@@ -1,0 +1,2 @@
+set_label,n_nodes,n_edges,k_max,k_mean,C,C_RW,C_RA,E,E_RW,E_RA,assortativity,n_components,largest_component,small_world
+Faults_LiDAR,214,85,4,0.794,0.046,0.00086,0.00068,0.0056,0.0068,0.0069,0.1076,134,12,True

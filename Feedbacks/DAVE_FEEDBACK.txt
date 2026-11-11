@@ -1,0 +1,11 @@
+Had a first run through using Jupyter Notebook - very impressive! 
+
+My Anaconda Navigator is not working; so my install of the powerlaw package has gone somewhere strange; the notebook can't find it, and the MLE part crashes. 
+
+Also, the pip install doesn't work for me - see attached errors. Neither the 'make' parts on a standard Windows setup. 
+
+Will keep playing... 
+
+Well done! 
+
+Dave
