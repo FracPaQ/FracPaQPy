@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "fracpaqpy"
 version = "0.1.0"
 description = "Python reimplementation of FracPaQ v2.8 — fracture pattern quantification"
-readme = "README.md"
+readme = { file = "README.txt", content-type = "text/plain" }
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [
