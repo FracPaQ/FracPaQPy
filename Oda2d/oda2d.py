@@ -1,6 +1,5 @@
 import numpy as np
 import matplotlib.pyplot as plt
-import pandas as pd
 
 from dperm import dperm
 from getangle import getangle
@@ -18,6 +17,14 @@ def oda2d():
     # to determine total permeability
 
     # Based on Brown & Bruhn 1996
+    #
+    # Input file: two whitespace-separated columns per fracture,
+    #   theta  trace angle in degrees, counter-clockwise from +x (East), [0, 180]
+    #   diam   trace length
+    # Stresses are compressive positive; tensile stresses are rejected.
+    #
+    # Returns Fdata = [F1, phi_F, F2, F0, Af] and Kdata = [K1, phi_K, K2, Km, fvol]
+    # (phi in degrees counter-clockwise from +x), as oda2d.m does.
 
     # Setting default font sizes for plots
     plt.rcParams['axes.titlesize'] = 12
@@ -69,6 +76,8 @@ def oda2d():
     # Set up the stress tensor (S)
     S = input('Maximum and minimal principal stresses: [0.0 0.0]: ')
     S = [float(val) for val in S.split()] if S else [0.0, 0.0]
+    if any(val < 0 for val in S):
+        raise ValueError("Stresses must be compressive (>= 0); tensile stresses are not allowed.")
 
     if len(S) == 1:
         S = [S[0], S[0]]
@@ -86,6 +95,8 @@ def oda2d():
 
     Kmatrix = input('Max and Min matrix permeability: [0.0 0.0]: ')
     Kmatrix = [float(val) for val in Kmatrix.split()] if Kmatrix else [0.0, 0.0]
+    if any(val < 0 for val in Kmatrix):
+        raise ValueError("Matrix permeability must be >= 0.")
 
     if len(Kmatrix) == 1:
         Kmatrix = [Kmatrix[0], Kmatrix[0]]
@@ -100,10 +111,13 @@ def oda2d():
 
 
     # Compute the direction cosines of the pole to the fracture traces
+    # (one pole per fracture; the original loop kept only the last one).
+    np1 = np.zeros(len(theta))
+    np2 = np.zeros(len(theta))
     for i in range(len(theta)):
         pole = polvect(theta[i])
-        np1 = pole[0]
-        np2 = pole[1]
+        np1[i] = pole[0]
+        np2[i] = pole[1]
 
     # Compute the 4 components of the 2D fabric tensor
     c = np.zeros((2,2))
@@ -112,31 +126,21 @@ def oda2d():
     c[1,1] = sum((diam**2) * np2 * np2)/area
     c[1,0] = c[0,1]
 
-    # Find eigenvector and eigenvalues of the fabric tensor.
-    Eigenvalues, Eigenvectors = np.linalg.eig(c)
-
-    Eigenvalues = np.diag(Eigenvalues)
+    # Find eigenvector and eigenvalues of the fabric tensor
+    # (symmetric: eigh returns them in ascending order).
+    Eigenvalues, Eigenvectors = np.linalg.eigh(c)
 
     # Compute the first invariant of the fabric tensor
-    F0 = np.trace(Eigenvalues)
+    F0 = np.sum(Eigenvalues)
 
     # Compute the anisotropy index Af.
-    Af = abs((Eigenvalues[0,0] - Eigenvalues[1,1]) / np.trace(Eigenvalues))
+    Af = abs((Eigenvalues[1] - Eigenvalues[0]) / F0)
 
-    # Plot the fabric tensor axes and scale to relative magnitude
-    a = Eigenvalues[0,0]
-    b = Eigenvalues[1,1]
-
-    if a > b:
-        n1, n2 = Eigenvectors[:,0]
-        m1, m2 = Eigenvectors[:,1]
-        F1 = a
-        F2 = b
-    else:
-        n1, n2 = Eigenvectors[:,1]
-        m1, m2 = Eigenvectors[:,0]
-        F1 = b
-        F2 = a
+    # Max (n) and min (m) principal axes
+    n1, n2 = Eigenvectors[:, 1]
+    m1, m2 = Eigenvectors[:, 0]
+    F1 = Eigenvalues[1]
+    F2 = Eigenvalues[0]
 
     phi = getangle(n1, n2)
 
@@ -160,9 +164,8 @@ def oda2d():
 
     
 
-    Q = input('Which subplot for F-tensor [1]]: ')
-    if not Q:
-      Q = 0
+    Q = input('Which subplot for F-tensor [1]: ')
+    Q = int(Q) - 1 if Q else 0
     fig, ax = plt.subplots(1, 2, subplot_kw=dict(projection='polar', theta_direction=-1), figsize=(10, 5))
     ax[Q].set_theta_zero_location("N")
     ax[Q].plot(af, F1*rf)
@@ -174,8 +177,7 @@ def oda2d():
     # then compute the aperture using Welsh's joint closure law.
 
     query = input('Allow slip on joints? [y] or [n]: ')
-    if not query:
-        query = 'n'
+    query = query.strip().lower() if query else 'n'
 
     if query == 'y':
         slipstuff = input('Input the slip parameters [C D mu F] = [8.3e-6 2.41 0.6 0.001]')
@@ -190,14 +192,15 @@ def oda2d():
     t = [0.0] * len(t0)
 
     for i in range(len(t0)):
-        l = [np1, np2]
+        l = np.array([np1[i], np2[i]])
         if query == 'y':
-            t1, m0 = slipopen(t0[i], diam[i], l, S, C, D, mu, F) 
-            wB = np.sqrt(m0)
-            if wB is None:
+            t1, m0 = slipopen(t0[i], diam[i], l, S, C, D, mu, F)
+            if m0 is None:
+                # no slip on this fracture
                 wB = t0[i]/3
-            if t1 is None:
                 t1 = t0[i]
+            else:
+                wB = np.sqrt(m0)
         else:
             wB = t0[i]/3
             t1 = t0[i]
@@ -205,7 +208,7 @@ def oda2d():
         wA = wB / 2
         t[i] = walsh(t1, l, S, wA, wB)
 
-    print(f"Mean Aperture is {np.mean(t) * 6} microns")
+    print(f"Mean Aperture is {np.mean(t) * 1e6} microns")
 
     # Compute the fracture volume
     fvol = np.sum(t * diam)
@@ -231,37 +234,21 @@ def oda2d():
     kronecker = np.eye(2)
     KP = lambda_val * (np.trace(P) * kronecker - P) + kronecker @ Kmatrix
 
-    # Find the eigenvalues and the eigenvectors of the permeability tensor.
-    Eigenvalues, Eigenvectors = np.linalg.eig(KP)
-
-    Eigenvalues = np.diag(Eigenvalues)
+    # Find the eigenvalues and the eigenvectors of the permeability tensor
+    # (symmetric: eigh returns them in ascending order).
+    Eigenvalues, Eigenvectors = np.linalg.eigh(KP)
 
     # Compute the mean permeability
-    if Eigenvalues.ndim == 1:
-        Km = np.sum(Eigenvalues) / 2.0
-    else:
-        Km = np.trace(Eigenvalues) / 2.0
+    Km = np.sum(Eigenvalues) / 2.0
 
 
     # =============== PLOT THE PERMEABILITY TENSOR ====================
 
-    a = Eigenvalues[0, 0]
-    b = Eigenvalues[1, 1]
-
-    if Eigenvalues[0, 0] > Eigenvalues[1, 1]:
-        n1 = Eigenvectors[0, 0]
-        n2 = Eigenvectors[1, 0]
-        m1 = Eigenvectors[0, 1]
-        m2 = Eigenvectors[1, 1]
-        K1 = Eigenvalues[0, 0]
-        K2 = Eigenvalues[1, 1]
-    elif Eigenvalues[0, 0] < Eigenvalues[1, 1]:
-        n1 = Eigenvectors[0, 1]
-        n2 = Eigenvectors[1, 1]
-        m1 = Eigenvectors[0, 1]
-        m2 = Eigenvectors[1, 0]
-        K1 = Eigenvalues[1, 1]
-        K2 = Eigenvalues[0, 0]
+    # Max (n) and min (m) principal axes
+    n1, n2 = Eigenvectors[:, 1]
+    m1, m2 = Eigenvectors[:, 0]
+    K1 = Eigenvalues[1]
+    K2 = Eigenvalues[0]
 
     phi = getangle(n1, n2)
 
@@ -281,9 +268,8 @@ def oda2d():
     nh = r * nh
     nv = r * nv
 
-    Q = input('Which subplot for K-tensor [1]: ')
-    if not Q:
-        Q = 1
+    Q = input('Which subplot for K-tensor [2]: ')
+    Q = int(Q) - 1 if Q else 1
 
     ax[Q].set_theta_zero_location("N")
     ax[Q].plot(ak, K1 * rk)
@@ -293,7 +279,7 @@ def oda2d():
     plt.gca().set_aspect('equal', adjustable='box')  # To set axis 'square'
     plt.show()
 
-    Eigenvalues, Eigenvectors = np.linalg.eig(Kmatrix)
+    return Fdata, Kdata
 
 
 if __name__ == '__main__':

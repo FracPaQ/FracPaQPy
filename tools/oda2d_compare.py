@@ -5,14 +5,15 @@ This is a stage-one testing script: it does not modify either code base.
 
 It runs three things on the same inputs:
 
-1. ``port``      -- the Python port in ``Oda2d/`` exactly as it is, driven by
-                    scripted answers to its ``input()`` prompts (path shim, no
-                    restructuring of the folder).
-2. ``reference`` -- a vectorised re-implementation of what the MATLAB
-                    ``oda2d.m`` evidently intends, with the bugs listed in
-                    ``docs/oda2d_comparison.md`` fixed (one pole per fracture,
-                    ``a S a^T`` stress rotation in ``slipopen``, no crash when a
-                    fracture does not slip).  Formulas are otherwise unchanged.
+1. ``port``      -- the Python port in ``Oda2d/`` (bugs fixed in place, see
+                    ``docs/oda2d_comparison.md``), driven by scripted answers
+                    to its ``input()`` prompts (path shim, no restructuring of
+                    the folder).
+2. ``reference`` -- an independent vectorised re-implementation of the
+                    formulas of ``oda2d.m`` with the same fixes (one pole per
+                    fracture, ``a S a^T`` stress rotation in ``slipopen``, no
+                    crash when a fracture does not slip, strict slip test
+                    tau > mu sigma_n).
 3. ``fracpaqpy`` -- ``fracpaqpy.analysis.permeability.compute_permeability``.
 
 Conventions used for the conversion
@@ -45,7 +46,6 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 ODA_DIR = ROOT / "Oda2d"
-UTAH = ODA_DIR / "Utah_OA-Sills.txt"
 LIDAR = ROOT / "tests" / "data" / "Faults_LiDAR.txt"
 
 sys.path.insert(0, str(ROOT))
@@ -164,7 +164,7 @@ def slipopen(t0, diam, n, S, C, D, mu, F):
     a = np.array([[n[0], n[1]], [-n[1], n[0]]])
     s = a @ S @ a.T
     sn, ss = s[0, 0], abs(s[0, 1])
-    if ss >= mu * sn:
+    if ss > mu * sn:
         from scipy.special import gamma
         slip = F * diam
         denom = 2 ** (alpha - 1) * (gamma(alpha + 1) / 2) ** 2
@@ -303,19 +303,8 @@ def cases():
     rows = []
     lam1 = 1.0 / 12.0
 
-    # ---- Utah_OA-Sills: Oda2d's own sample (theta CCW from E, length) ----
-    th, L = np.loadtxt(UTAH).T
-    net_u = network_from_strikes(theta_to_strike(th), L, area=1.0)
-    rows.append(("Utah", "Oda2d port as-is, defaults (tanh aperture, lambfit, A=1)",
-                 run_oda2d_port(UTAH)))
-    rows.append(("Utah", "Oda2d reference (bugs fixed), same defaults",
-                 oda2d_reference(th, L)))
-    rows.append(("Utah", "Oda2d port as-is, t=1e-3, lambda=lambfit",
-                 run_oda2d_port(UTAH, c0="0.001 0 1")))
-    rows.append(("Utah", "Oda2d reference, t=1e-3, lambda_oda=1/12",
-                 oda2d_reference(th, L, apertures=1e-3, lam=lam1)))
-    rows.append(("Utah", "FracPaQPy, t=1e-3, lambda=1",
-                 run_fracpaqpy(net_u)))
+    # Utah_OA-Sills.txt holds dip / azimuth pairs, not trace angle / length
+    # (Roberto, 2026-11-12), so it is not a valid oda2d input and is not used.
 
     # ---- Faults_LiDAR: FracPaQPy test data (segment level) ----
     net_l = load_node_file(str(LIDAR))
@@ -328,7 +317,7 @@ def cases():
                      run_fracpaqpy(net_l)))
         rows.append(("LiDAR", "Oda2d reference, segments, t=1e-3, lambda_oda=1/12",
                      oda2d_reference(th_l, segL, area=A, apertures=1e-3, lam=lam1)))
-        rows.append(("LiDAR", "Oda2d port as-is, segments, t=1e-3, lambfit",
+        rows.append(("LiDAR", "Oda2d port (fixed), segments, t=1e-3, lambfit",
                      run_oda2d_port(lid_file, area=str(A), c0="0.001 0 1")))
         rows.append(("LiDAR", "Oda2d reference, segments, t=1e-3, lambfit",
                      oda2d_reference(th_l, segL, area=A, apertures=1e-3)))
@@ -374,19 +363,24 @@ def stress_cases():
     return out
 
 
-def port_slip_crash():
-    """The port crashes as soon as one fracture does not slip (sqrt(None))."""
+def port_vs_reference_stress():
+    """Fixed port vs reference with stress, slip and matrix permeability on."""
     net_l = load_node_file(str(LIDAR))
     strike, segL = segments_of(net_l)
-    f = _write_oda_file(strike_to_theta(strike), segL)
+    th = strike_to_theta(strike)
+    A = net_l.domain_area
+    f = _write_oda_file(th, segL)
     try:
-        run_oda2d_port(f, area=str(net_l.domain_area), c0="0.001 0 1",
-                       stress="10 2", slip="y")
-        return "no error"
-    except Exception as e:  # noqa: BLE001 - reporting the failure is the point
-        return f"{type(e).__name__}: {e}"
+        p = run_oda2d_port(f, area=str(A), c0="0.001 0 1", stress="10 2",
+                           s_orient="0", kmatrix="1e-13 1e-14", k_orient="30",
+                           slip="y", slip_params="8.3e-6 2.41 0.6 0.001")
     finally:
         Path(f).unlink()
+    r = oda2d_reference(th, segL, area=A, apertures=1e-3, stress=(10, 2),
+                        kmatrix=(1e-13, 1e-14), k_orient=30.0,
+                        slip=(8.3e-6, 2.41, 0.6, 0.001))
+    keys = ("K_max", "K_min", "K_az", "F_max", "F_min", "lam_oda")
+    return {k: (p[k], r[k], abs(p[k] - r[k]) / max(abs(r[k]), 1e-300)) for k in keys}
 
 
 def _fmt(r):
@@ -413,7 +407,12 @@ def main():
               f"{r['K_max']:.3e} | {r['K_min']:.3e} | {r['K_az']:.1f} | "
               f"{r['anis']:.2f} |")
     print()
-    print("Oda2d port, Faults_LiDAR, S = 10, 2, slip on:", port_slip_crash())
+    print("Fixed port vs reference (Faults_LiDAR, S = 10, 2, slip on, Kmatrix on):")
+    print()
+    print("| Quantity | port | reference | relative difference |")
+    print("|---|---|---|---|")
+    for k, (a, b, d) in port_vs_reference_stress().items():
+        print(f"| {k} | {a:.6g} | {b:.6g} | {d:.1e} |")
 
 
 if __name__ == "__main__":
