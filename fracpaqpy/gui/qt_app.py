@@ -9,9 +9,10 @@ things where they expect them:
   * centre:  the title with the logo, then the plots, one tab per plot, each
              with the matplotlib navigation toolbar; under the plots a
              Results table (headline numbers) and a Log (full text output);
-  * right:   one button per analysis group (Maps, Lengths, Angles, Fluid flow,
-             Network), the settings and plots of the chosen group, the filename
-             tag for this run, the figure DPI, Run and Exit, and the wordmark.
+  * right:   one button per analysis group (Maps, Lengths, Angles, Network,
+             Geomechanics, Fluid flow), the settings and plots of the chosen group, the filename
+             tag for this run, the figure DPI and format, Run and Exit, and
+             the wordmark.
 
 Each plot can be drawn at once with its "Plot" button, or ticked and drawn
 together with the others by Run, as in the MATLAB GUI.
@@ -36,7 +37,7 @@ from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, Signal, Q
 from PySide6.QtGui import (QAction, QDoubleValidator, QFont, QGuiApplication, QIcon, QKeySequence,
                            QPixmap, QRegularExpressionValidator)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
-                               QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout,
+                               QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout,
                                QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
                                QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox,
@@ -66,12 +67,16 @@ TAB_TITLES = dict(TABS)          # controller tab id -> readable name (results t
 # the controller actions in each. "summary" is not here: it fills the
 # Statistics panel on loading.
 GROUPS = [
-    ("maps", "Maps", "Trace maps, intensity and density, slip and dilation tendency"),
+    ("maps", "Maps", "Trace maps coloured by length or strike"),
     ("lengths", "Lengths", "Length distributions and maximum-likelihood fits"),
     ("angles", "Angles", "Strike histogram, rose diagram, strike vs length"),
+    ("network", "Network", "I/Y/X nodes and connectivity, intensity P21 and density "
+                           "P20, primal and dual graphs"),
+    ("geomech", "Geomechanics", "Slip and dilation tendency maps and roses "
+                                "(Morris et al. 1996)"),
     ("flow", "Fluid flow", "Fabric tensor and permeability (Oda 1986)"),
-    ("network", "Network", "I/Y/X nodes, connectivity, primal and dual graphs"),
 ]
+FIGURE_FORMATS = [("png", "PNG"), ("tiff", "TIFF"), ("pdf", "PDF")]
 
 
 # --------------------------------------------------------------------- helpers
@@ -142,16 +147,17 @@ class _Job(QRunnable):
 class PlotTab(QWidget):
     """One figure: canvas, matplotlib toolbar and a Save figure button."""
 
-    def __init__(self, action_id, figure, save_callback, parent=None):
+    def __init__(self, action_id, figure, save_callback, parent=None, serial=1):
         super().__init__(parent)
         self.action_id = action_id
+        self.serial = serial                 # 2, 3, ... for kept earlier versions
         self.figure = figure
         self.canvas = FigureCanvasQTAgg(figure)
         self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.toolbar = NavigationToolbar2QT(self.canvas, self)
         self.toolbar.setIconSize(QSize(18, 18))
         save = QPushButton("Save figure...")
-        save.setToolTip("Save this figure at the DPI set on the right (PNG, PDF, SVG, ...)")
+        save.setToolTip("Save this figure as PNG, TIFF or PDF at the DPI set on the right")
         save.clicked.connect(lambda: save_callback(self))
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 0, 4, 0)
@@ -177,7 +183,8 @@ class FracPaQWindow(QMainWindow):
         self.plot_buttons = {}              # action id -> "Plot" button
         self.plot_checks = {}               # action id -> checkbox (for Run)
         self.needs_data = []                # widgets enabled only with data loaded
-        self.plot_tabs = {}                 # action id -> PlotTab
+        self.plot_tabs = {}                 # action id -> latest PlotTab
+        self.plot_serial = {}               # action id -> plots drawn so far
         self.result_rows = {}               # (analysis, quantity) -> table row
         self.last_error = None              # (exception, traceback) for tests
 
@@ -211,11 +218,11 @@ class FracPaQWindow(QMainWindow):
         self.act_save_fig = QAction("&Save current figure...", self, shortcut=QKeySequence.Save,
                                     triggered=lambda: self.save_figure())
         self.act_save_open = QAction("Save open plots to folder...", self,
-                                     triggered=self.save_open_plots)
+                                     triggered=lambda: self.save_open_plots())
         self.act_run_all = QAction("Run every plot and save to folder...", self,
-                                   triggered=self.run_all)
+                                   triggered=lambda: self.run_all())
         self.act_lengths = QAction("Save trace and segment lengths...", self,
-                                   triggered=self.save_lengths)
+                                   triggered=lambda: self.save_lengths())
         for a in (self.act_save_fig, self.act_save_open, self.act_run_all, self.act_lengths):
             m.addAction(a)
             self.needs_data.append(a)
@@ -330,6 +337,11 @@ class FracPaQWindow(QMainWindow):
         self.plots.setMovable(True)
         self.plots.setDocumentMode(True)
         self.plots.tabCloseRequested.connect(self._close_plot)
+        self.keep_previous = QCheckBox("Keep previous plots")
+        self.keep_previous.setToolTip("Ticked: drawing a plot again opens a new tab next to "
+                                      "the old one, e.g. to compare settings.\nUnticked: it "
+                                      "replaces the old tab.")
+        self.plots.setCornerWidget(self.keep_previous, Qt.TopRightCorner)
         self.plot_stack.addWidget(self.plots)
         split.addWidget(self.plot_stack)
 
@@ -395,7 +407,7 @@ class FracPaQWindow(QMainWindow):
     # --------------------------------------------------------------- right
     def _build_right(self):
         w = QWidget()
-        w.setFixedWidth(400)
+        w.setFixedWidth(470)
         lay = QVBoxLayout(w)
         lay.setContentsMargins(0, 0, 0, 0)
 
@@ -405,12 +417,13 @@ class FracPaQWindow(QMainWindow):
         self.group_buttons.setExclusive(True)
         self.pages = QStackedWidget()
         builders = {"maps": self._page_maps, "lengths": self._page_lengths,
-                    "angles": self._page_angles, "flow": self._page_flow,
-                    "network": self._page_network}
+                    "angles": self._page_angles, "network": self._page_network,
+                    "geomech": self._page_geomech, "flow": self._page_flow}
         for i, (gid, label, tip) in enumerate(GROUPS):
             b = QPushButton(label)
             b.setCheckable(True)
             b.setMinimumHeight(40)
+            b.setMinimumWidth(10)
             b.setToolTip(tip)
             self.group_buttons.addButton(b, i)
             buttons.addWidget(b, 0, i)
@@ -453,6 +466,12 @@ class FracPaQWindow(QMainWindow):
         dpi.setSuffix(" dpi")
         self.widgets["dpi"] = dpi
         bottom.addRow("Resolution of saved figures", dpi)
+        self.format_combo = QComboBox()
+        for ext, name in FIGURE_FORMATS:
+            self.format_combo.addItem(name, ext)
+        self.format_combo.setToolTip("Format for Save open plots and Run every plot; "
+                                     "Save figure... offers all three")
+        bottom.addRow("Save figures as", self.format_combo)
         lay.addLayout(bottom)
 
         ver = QLabel(f"{APP_NAME} {VERSION}, after FracPaQ 2.8 (Healy & Rizzo 2021)")
@@ -585,19 +604,21 @@ class FracPaQWindow(QMainWindow):
                                         "their own length, or their strike.")
         self._plots(f, gid, ["trace_map", "trace_length_map", "segment_length_map",
                              "segment_angle_map"])
-        f = self._box(pl, "Intensity P21 and density P20",
-                      "Scan circles (Mauldon et al. 2001). Automatic radius = median "
-                      "trace chord length.")
-        f.addRow("Circle radius", self._dspin("radius", 0.0, 1e9, 4, 1.0, auto=True))
-        f.addRow("Circles per axis", self._spin("n_circles", 0, 500, auto=True))
-        self._plots(f, gid, ["p21", "p20", "scan_circles"])
-        self._extra(f, "Save P21 and P20 grids...", self.save_intensity)
-        f = self._box(pl, "Slip and dilation tendency", "Morris et al. (1996).")
-        f.addRow("Sigma 1 (max.)", self._dspin("sigma1", 0.0, 1e9, 2, 10.0))
-        f.addRow("Sigma 2 (min.)", self._dspin("sigma2", 0.0, 1e9, 2, 10.0))
+
+    def _page_geomech(self, pl, gid):
+        f = self._box(pl, "Stress state", "Compressive stresses positive; tensile stresses "
+                                          "are not allowed. Sigma 1 >= sigma 2 > 0.")
+        f.addRow("Sigma 1 (max.)", self._dspin("sigma1", 0.01, 1e9, 2, 10.0))
+        f.addRow("Sigma 2 (min.)", self._dspin("sigma2", 0.01, 1e9, 2, 10.0))
         f.addRow("Sigma 1 azimuth", self._dspin("theta", 0.0, 360.0, 1, 5.0,
                                                 suffix=" deg from N"))
+        f = self._box(pl, "Maps", "Segments coloured by tendency (0-1, viridis).")
         self._plots(f, gid, ["slip", "dilation"])
+        f = self._box(pl, "Rose diagrams", "Petal length: number of segments; petal colour: "
+                                           "their mean tendency, on the same colour scale "
+                                           "as the maps. Bins and equal-area as set under "
+                                           "Angles.")
+        self._plots(f, gid, ["slip_rose", "dilation_rose"])
 
     def _page_lengths(self, pl, gid):
         f = self._box(pl, "Histograms")
@@ -606,7 +627,7 @@ class FracPaQWindow(QMainWindow):
         f.addRow("Log-log uses", self._radios("loglog_data", [("trace", "trace lengths"),
                                                               ("segment", "segment lengths")]))
         self._plots(f, gid, ["loglog"])
-        self._extra(f, "Save trace and segment lengths...", self.save_lengths)
+        self._extra(f, "Save trace and segment lengths...", lambda: self.save_lengths())
         f = self._box(pl, "Maximum-likelihood fits",
                       "Power law fitted with the 'powerlaw' package (Alstott et al. 2014), "
                       "compared with the distributions ticked below.")
@@ -616,7 +637,7 @@ class FracPaQWindow(QMainWindow):
         f.addRow(self._check("mle_exponential", "exponential"))
         f.addRow(self._check("mle_truncated_power_law", "truncated power law"))
         self._plots(f, gid, ["mle_ccdf", "mle_pdf", "mle_xmin"])
-        self._extra(f, "Save fit report...", self.save_fit_report)
+        self._extra(f, "Save fit report...", lambda: self.save_fit_report())
 
     def _page_angles(self, pl, gid):
         f = self._box(pl, "Strike", "Geological strike from north, 0-180 degrees.")
@@ -636,7 +657,12 @@ class FracPaQWindow(QMainWindow):
         f.addRow("Exponent", self._number("aperture_exponent",
                                           "aperture = factor x length ^ exponent",
                                           positive=False))
-        f.addRow("Connectivity (lambda)", self._dspin("connectivity", 0.0, 1e6, 3, 0.1))
+        conn = self._dspin("connectivity", 0.0, 1.0, 3, 0.05)
+        conn.setToolTip("Lambda scales the crack-tensor permeability down for finite, "
+                        "partly connected fractures:\nK = (lambda/12)(tr(P) I - P). "
+                        "0 = disconnected network (no flow); 1 = infinitely long, fully "
+                        "connected fractures.")
+        f.addRow("Connectivity (lambda, 0-1)", conn)
         buttons = self.widgets["aperture_mode"]
 
         def sync():
@@ -658,12 +684,20 @@ class FracPaQWindow(QMainWindow):
                                             suffix=" map units"))
         f.addRow(self._check("censored", "Censor I-nodes on the map boundary"))
         self._plots(f, gid, ["node_map", "ternary"])
+        f = self._box(pl, "Intensity P21 and density P20",
+                      "Scan circles (Mauldon et al. 2001), to compare connectivity with "
+                      "fracture intensity and density. Automatic radius = median trace "
+                      "chord length.")
+        f.addRow("Circle radius", self._dspin("radius", 0.0, 1e9, 4, 1.0, auto=True))
+        f.addRow("Circles per axis", self._spin("n_circles", 0, 500, auto=True))
+        self._plots(f, gid, ["p21", "p20", "scan_circles"])
+        self._extra(f, "Save P21 and P20 grids...", lambda: self.save_intensity())
         f = self._box(pl, "Graphs", "Primal graph: nodes are intersections and ends. Dual "
                                     "graph: nodes are traces (Andresen et al. 2013).")
         self._plots(f, gid, ["primal_graph", "dual_map", "dual_abstract"])
         f.addRow(self._check("small_world", "Small-world comparison in metrics (slow)"))
         self._plots(f, gid, ["graph_metrics"])
-        self._extra(f, "Save graph metrics file...", self.save_metrics,
+        self._extra(f, "Save graph metrics file...", lambda: self.save_metrics(),
                     "Includes 100 random rewirings: can take minutes for large maps.")
 
     # -------------------------------------------------------------- status
@@ -892,17 +926,30 @@ class FracPaQWindow(QMainWindow):
             self.set_status("Done: " + ", ".join(done) + ".")
 
     def show_figure(self, aid, figure):
-        old = self.plot_tabs.pop(aid, None)
-        tab = PlotTab(aid, figure, self.save_figure)
+        """Open the figure in a tab: a new one next to the old if "Keep previous
+        plots" is ticked (labelled #2, #3, ...), else in place of the old one."""
+        old = self.plot_tabs.get(aid)
+        keep = old is not None and self.keep_previous.isChecked()
+        if old is None:
+            serial = 1
+        elif keep:
+            serial = self.plot_serial.get(aid, 1) + 1
+        else:
+            serial = old.serial
+        self.plot_serial[aid] = max(self.plot_serial.get(aid, 0), serial)
         label = ACTIONS_BY_ID[aid].label
-        if old is not None:
+        title = label if serial == 1 else f"{label} #{serial}"
+        tab = PlotTab(aid, figure, self.save_figure, serial=serial)
+        if old is None:
+            self.plots.addTab(tab, title)
+        elif keep:
+            self.plots.insertTab(self.plots.indexOf(old) + 1, tab, title)
+        else:
             index = self.plots.indexOf(old)
             self.plots.removeTab(index)
             old.deleteLater()
-            self.plots.insertTab(index, tab, label)
-        else:
-            self.plots.addTab(tab, label)
-        self.plots.setTabToolTip(self.plots.indexOf(tab), label)
+            self.plots.insertTab(index, tab, title)
+        self.plots.setTabToolTip(self.plots.indexOf(tab), title)
         self.plot_tabs[aid] = tab
         self.plot_stack.setCurrentIndex(1)
         self._update_enabled()
@@ -912,7 +959,15 @@ class FracPaQWindow(QMainWindow):
         tab = self.plots.widget(index)
         self.plots.removeTab(index)
         if isinstance(tab, PlotTab):
-            self.plot_tabs.pop(tab.action_id, None)
+            if self.plot_tabs.get(tab.action_id) is tab:
+                self.plot_tabs.pop(tab.action_id)
+                others = [self.plots.widget(i) for i in range(self.plots.count())
+                          if getattr(self.plots.widget(i), "action_id", None) == tab.action_id]
+                if others:
+                    self.plot_tabs[tab.action_id] = others[-1]
+            if not any(getattr(self.plots.widget(i), "action_id", None) == tab.action_id
+                       for i in range(self.plots.count())):
+                self.plot_serial.pop(tab.action_id, None)
             tab.deleteLater()
         if self.plots.count() == 0:
             self.plot_stack.setCurrentIndex(0)
@@ -979,6 +1034,13 @@ class FracPaQWindow(QMainWindow):
     def dpi(self):
         return self.widgets["dpi"].value()
 
+    def fig_format(self):
+        return self.format_combo.currentData()
+
+    @staticmethod
+    def _tab_stem(tab):
+        return tab.action_id if tab.serial == 1 else f"{tab.action_id}_{tab.serial}"
+
     def _ask_folder(self, title):
         folder = QFileDialog.getExistingDirectory(self, title, os.getcwd())
         return folder or None
@@ -988,11 +1050,20 @@ class FracPaQWindow(QMainWindow):
         if not isinstance(tab, PlotTab):
             return
         if path is None:
-            path, _ = QFileDialog.getSaveFileName(
-                self, "Save figure", f"{self.tag()}_{tab.action_id}.png",
-                "PNG (*.png);;PDF (*.pdf);;SVG (*.svg);;EPS (*.eps);;TIFF (*.tif);;All files (*)")
+            fmt = self.fig_format()
+            filters = {"png": "PNG (*.png)", "tiff": "TIFF (*.tiff *.tif)", "pdf": "PDF (*.pdf)"}
+            order = [fmt] + [f for f, _ in FIGURE_FORMATS if f != fmt]
+            path, chosen = QFileDialog.getSaveFileName(
+                self, "Save figure", f"{self.tag()}_{self._tab_stem(tab)}.{fmt}",
+                ";;".join(filters[f] for f in order))
             if not path:
                 return
+            if not path.lower().endswith((".png", ".tif", ".tiff", ".pdf")):
+                ext = next(f for f, flt in filters.items() if flt == chosen) if chosen else fmt
+                path += f".{ext}"
+        if not path.lower().endswith((".png", ".tif", ".tiff", ".pdf")):
+            QMessageBox.warning(self, APP_NAME, "Figures can be saved as .png, .tiff or .pdf.")
+            return
         tab.figure.savefig(path, dpi=self.dpi())
         self.set_status(f"Figure saved: {path}")
         return path
@@ -1006,7 +1077,7 @@ class FracPaQWindow(QMainWindow):
         saved = []
         for i in range(self.plots.count()):
             tab = self.plots.widget(i)
-            path = os.path.join(out, f"{self.tag()}_{tab.action_id}.png")
+            path = os.path.join(out, f"{self.tag()}_{self._tab_stem(tab)}.{self.fig_format()}")
             tab.figure.savefig(path, dpi=self.dpi())
             saved.append(path)
         self.write_log("\n".join(saved), header=f"Saved {len(saved)} plots")
@@ -1023,9 +1094,10 @@ class FracPaQWindow(QMainWindow):
             return
         out = os.path.join(folder, self.tag())
         params = self.params()
+        fmt = self.fig_format()
 
         def work(progress):
-            return self.session.run_all(out, params, progress=progress)
+            return self.session.run_all(out, params, progress=progress, fmt=fmt)
 
         self._start("Running every plot", work,
                     lambda text: (self.write_log(text, header=f"Saved every plot in {out}"),

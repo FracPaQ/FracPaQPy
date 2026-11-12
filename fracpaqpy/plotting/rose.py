@@ -110,3 +110,63 @@ def plot_rose(angles, ax=None, n_bins=36, bidirectional=True,
     ax.set_title(title, pad=15)
 
     return fig, ax
+
+
+def plot_rose_coloured(angles, values, ax=None, n_bins=36, equal_area=False,
+                       cmap='viridis', vmin=0.0, vmax=1.0, label=None,
+                       title=None, bidirectional=True):
+    """Rose diagram with each petal coloured by a per-segment attribute.
+
+    Used for slip and dilation tendency roses: petal length is the number
+    of segments in the strike bin (as in ``plot_rose``) and petal colour is
+    the mean of ``values`` over the segments in that bin, on the same
+    colour map and limits as the corresponding map, so the rose and the map
+    share one colour code.
+
+    Parameters
+    ----------
+    angles : array-like
+        Segment strikes in degrees, [0, 180).
+    values : array-like
+        One value per segment (e.g. normalised slip tendency).
+    cmap, vmin, vmax : colour map and limits (match the map plot).
+    label : str, optional
+        Colour bar label.
+    Other parameters as ``plot_rose``.
+
+    Returns
+    -------
+    fig, ax
+    """
+    import matplotlib as mpl
+
+    angles = np.asarray(angles, dtype=float)
+    values = np.asarray(values, dtype=float)
+    if angles.shape != values.shape:
+        raise ValueError("angles and values must have the same length.")
+
+    if bidirectional:
+        plot_angles = np.concatenate([angles, angles + 180.0]) % 360.0
+        plot_values = np.concatenate([values, values])
+    else:
+        plot_angles = angles % 360.0
+        plot_values = values
+    counts, _ = np.histogram(plot_angles, bins=n_bins, range=(0, 360))
+    sums, _ = np.histogram(plot_angles, bins=n_bins, range=(0, 360),
+                           weights=plot_values)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        means = np.where(counts > 0, sums / np.maximum(counts, 1), vmin)
+
+    norm = mpl.colors.Normalize(vmin=vmin, vmax=vmax)
+    cmap = mpl.colormaps[cmap] if isinstance(cmap, str) else cmap
+    colours = cmap(norm(means))
+
+    fig, ax = plot_rose(angles, ax=ax, n_bins=n_bins,
+                        bidirectional=bidirectional, equal_area=equal_area,
+                        color=colours, title=title)
+    sm = mpl.cm.ScalarMappable(norm=norm, cmap=cmap)
+    cb = fig.colorbar(sm, ax=ax, orientation='horizontal', pad=0.1,
+                      shrink=0.7)
+    if label:
+        cb.set_label(label)
+    return fig, ax

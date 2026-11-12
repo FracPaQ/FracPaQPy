@@ -79,8 +79,11 @@ def plot_node_map(network, ax=None, marker_size=4, title_extra='',
     orient_y_axis(ax, network)
 
     if handles:
-        ax.legend(handles=handles, loc='lower center',
-                  ncol=len(handles), frameon=True)
+        # Outside the map, top right, so it never hides traces, nodes or
+        # tick labels.  Kept in saved files by constrained layout (GUI) or
+        # bbox_inches="tight" (run_fracpaqpy.py, notebook).
+        ax.legend(handles=handles, loc='upper left', bbox_to_anchor=(1.02, 1.0),
+                  borderaxespad=0.0, frameon=True, title='Nodes')
 
     if show_counts:
         nI = len(network.nodes_I)

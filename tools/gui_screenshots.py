@@ -46,6 +46,7 @@ def main():
     w.plot_buttons["mle_ccdf"].click()
     w.wait_idle()
     shot("05_permeability.png", "flow", "perm_summary")
+    shot("06_slip_tendency_rose.png", "geomech", "slip_rose")
 
 
 if __name__ == "__main__":

@@ -32,7 +32,12 @@ def test_application_name_and_icon(qapp):
 def test_controls_cover_all_actions(window):
     """Each controller action has a Plot button and a Run checkbox in one of the
     analysis groups (summary fills the Statistics panel on loading)."""
-    assert [g[1] for g in GROUPS] == ["Maps", "Lengths", "Angles", "Fluid flow", "Network"]
+    assert [g[1] for g in GROUPS] == ["Maps", "Lengths", "Angles", "Network",
+                                      "Geomechanics", "Fluid flow"]
+    group_of = {aid: c.property("group") for aid, c in window.plot_checks.items()}
+    assert {group_of[a] for a in ("p21", "p20", "scan_circles", "node_map")} == {"network"}
+    assert {group_of[a] for a in ("slip", "dilation", "slip_rose", "dilation_rose")} == \
+        {"geomech"}
     assert set(window.plot_buttons) == set(PLOT_ACTIONS)
     assert set(window.plot_checks) == set(PLOT_ACTIONS)
     groups = {c.property("group") for c in window.plot_checks.values()}
@@ -181,6 +186,16 @@ def test_run_all(loaded, tmp_path):
     loaded.widgets["dpi"].setValue(300)
 
 
+def test_run_all_pdf(loaded, tmp_path):
+    loaded.format_combo.setCurrentIndex(loaded.format_combo.findData("pdf"))
+    loaded.run_all(str(tmp_path))
+    loaded.wait_idle()
+    loaded.format_combo.setCurrentIndex(0)
+    assert loaded.last_error is None, loaded.last_error
+    pdfs = {p.stem for p in (tmp_path / "Run1").glob("*.pdf")}
+    assert pdfs == {a for a in PLOT_ACTIONS if a != "graph_metrics"}
+
+
 def test_reload_on_coordinate_change(loaded):
     loaded.widgets["y_is_north"].setChecked(True)
     loaded.wait_idle()
@@ -189,3 +204,111 @@ def test_reload_on_coordinate_change(loaded):
     loaded.widgets["y_is_north"].setChecked(False)
     loaded.wait_idle()
     assert loaded.last_error is None
+
+
+# ------------------------------------------------- keep previous / formats
+def test_keep_previous_plots(loaded):
+    loaded.keep_previous.setChecked(False)
+    loaded.plot_buttons["crossplot"].click()
+    loaded.wait_idle()
+    n = loaded.plots.count()
+    first = loaded.plot_tabs["crossplot"]
+    loaded.keep_previous.setChecked(True)
+    loaded.plot_buttons["crossplot"].click()
+    loaded.wait_idle()
+    assert loaded.plots.count() == n + 1
+    second = loaded.plot_tabs["crossplot"]
+    assert second is not first and second.serial == 2
+    assert loaded.plots.tabText(loaded.plots.indexOf(second)).endswith("#2")
+    assert loaded.plots.indexOf(second) == loaded.plots.indexOf(first) + 1
+    loaded._close_plot(loaded.plots.indexOf(second))      # back to the first one
+    assert loaded.plot_tabs["crossplot"] is first
+    loaded.keep_previous.setChecked(False)
+
+
+@pytest.mark.parametrize("ext", ["png", "tiff", "pdf"])
+def test_save_figure_formats(loaded, tmp_path, ext):
+    loaded.plot_buttons["rose"].click()
+    loaded.wait_idle()
+    loaded.widgets["dpi"].setValue(72)
+    path = loaded.save_figure(loaded.plot_tabs["rose"], str(tmp_path / f"rose.{ext}"))
+    head = open(path, "rb").read(4)
+    assert head in {"png": [b"\x89PNG"], "tiff": [b"II*\x00", b"MM\x00*"],
+                    "pdf": [b"%PDF"]}[ext]
+
+
+def test_open_plots_use_chosen_format(loaded, tmp_path):
+    loaded.format_combo.setCurrentIndex(loaded.format_combo.findData("pdf"))
+    saved = loaded.save_open_plots(str(tmp_path))
+    loaded.format_combo.setCurrentIndex(0)
+    assert saved and all(p.endswith(".pdf") for p in saved)
+
+
+def test_buttons_in_pages_do_their_job(loaded, tmp_path, monkeypatch):
+    """The group pages' extra buttons call their savers (not with clicked's bool)."""
+    from PySide6.QtWidgets import QFileDialog, QPushButton
+    target = str(tmp_path / "report.txt")
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (target, ""))
+    button = next(b for b in loaded.findChildren(QPushButton)
+                  if b.text() == "Save fit report...")
+    button.click()
+    loaded.wait_idle()
+    assert os.path.isfile(target)
+
+
+# ----------------------------------------------------------- geomechanics
+def test_stress_must_be_positive(loaded):
+    assert loaded.widgets["sigma2"].minimum() > 0
+    p = loaded.params()
+    p["sigma2"] = 0.0
+    with pytest.raises(controller.ParamError, match="Sigma 2"):
+        loaded.session.run("slip", p)
+    p["sigma2"], p["sigma1"] = 50.0, -5.0
+    with pytest.raises(controller.ParamError, match="Sigma 1"):
+        loaded.session.run("dilation", p)
+
+
+def test_lambda_between_0_and_1(loaded):
+    assert loaded.widgets["connectivity"].maximum() == 1.0
+    p = loaded.params()
+    p["connectivity"] = 1.5
+    with pytest.raises(controller.ParamError, match="between 0 and 1"):
+        loaded.session.run("perm_polar", p)
+
+
+@pytest.mark.parametrize("kind", ["slip", "dilation"])
+def test_tendency_rose_colours_match_map(loaded, kind):
+    """Each petal is coloured by the mean tendency of its segments, on the
+    map's colour scale (viridis, 0-1)."""
+    import matplotlib as mpl
+    import numpy as np
+    loaded.plot_buttons[f"{kind}_rose"].click()
+    loaded.wait_idle()
+    fig = loaded.plot_tabs[f"{kind}_rose"].figure
+    ax = fig.axes[0]
+    g = loaded.session.geomech(loaded.params())
+    values = g.slip_tendency_norm if kind == "slip" else g.dilation_tendency
+    n_bins = loaded.widgets["rose_bins"].value()
+    ang = np.concatenate([g.segment_angles, g.segment_angles + 180]) % 360
+    val = np.concatenate([values, values])
+    counts, _ = np.histogram(ang, bins=n_bins, range=(0, 360))
+    sums, _ = np.histogram(ang, bins=n_bins, range=(0, 360), weights=val)
+    bars = ax.patches[:n_bins]
+    for c, sm, bar in zip(counts, sums, bars):
+        assert bar.get_height() == c
+        if c:
+            expected = mpl.colormaps["viridis"](sm / c)
+            assert np.allclose(bar.get_facecolor(), expected)
+    assert len(fig.axes) == 2                                # colour bar
+
+
+def test_node_map_legend_outside_axes(loaded):
+    loaded.plot_buttons["node_map"].click()
+    loaded.wait_idle()
+    fig = loaded.plot_tabs["node_map"].figure
+    ax = fig.axes[0]
+    fig.canvas.draw()
+    leg = ax.get_legend().get_window_extent()
+    axbox = ax.get_window_extent()
+    assert leg.x0 >= axbox.x1                                # right of the map
+    assert leg.x1 <= fig.bbox.x1 + 1                         # inside the figure
