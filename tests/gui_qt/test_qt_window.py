@@ -322,6 +322,8 @@ def test_unit_labels_axes_colour_bars_and_stats(window):
     assert unit.currentData() == "" and window.params()["unit"] == ""
     unit.setCurrentIndex(unit.findData("km"))
     assert "km per pixel" in window.scale_label.text()
+    assert window.widgets["snap_radius"].suffix() == " km"
+    assert window.widgets["radius"].suffix() == " km"
     window.load(os.path.abspath(DATA))
     window.wait_idle()
     assert window.last_error is None
@@ -344,6 +346,10 @@ def test_unit_labels_axes_colour_bars_and_stats(window):
     window.wait_idle()
     names = [window.stats_table.item(r, 0).text() for r in range(window.stats_table.rowCount())]
     assert "Total trace length [mm]" in names
+    assert window.widgets["radius"].suffix() == " mm"
+    unit.setCurrentIndex(unit.findData(""))
+    window.wait_idle()
+    assert window.widgets["snap_radius"].suffix() == " map units"
 
 
 def test_no_unit_leaves_labels_alone():
