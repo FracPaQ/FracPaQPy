@@ -503,10 +503,6 @@ PROJECT LAYOUT
   output/                    Example outputs of run_fracpaqpy.py
   docs/gui_screenshots/      Screenshots of the graphical interface
   tools/                     Helper scripts (GUI screenshots and icon)
-  Oda2d/                     Brown & Bruhn (1998) Oda 2-D permeability code
-                             (fixed Python port and the MATLAB originals);
-                             integrated into analysis/permeability.py, see
-                             docs/oda2d_comparison.md
   Graph_Networks/            Graph-network analysis scripts and literature
   legacy/                    Earlier stand-alone scripts, kept for reference
 

@@ -2,7 +2,7 @@
 
 Stage one: testing and comparison. Changes so far:
 
-- The Python port in `Oda2d/` was fixed in place, as Roberto asked (§3.4).
+- The Python port in `Oda2d/` (now `legacy/Oda2d/`) was fixed in place, as Roberto asked (§3.4).
   The MATLAB files were left as they are.
 - One shared helper, `resolve_stress`, was extracted in
   `fracpaqpy/analysis/geomechanics.py`. It changes no behaviour (§4.1).
@@ -46,7 +46,7 @@ length, so it is not a valid oda2d input and is not used. All runs below use
 
 ## 2. Results (Faults_LiDAR, 582 segments, A = 3.74e5 map units²)
 
-`port` = `Oda2d/oda2d.py` after the fixes in §3.4, driven by scripted prompts.
+`port` = `legacy/Oda2d/oda2d.py` after the fixes in §3.4, driven by scripted prompts.
 `reference` = an independent vectorised implementation of the same formulas
 (`oda2d_reference` in the script). Azimuths are from North. F_max azimuth is
 the direction of the dominant **pole** concentration, roughly perpendicular to
@@ -162,7 +162,7 @@ direction and fabric tensor.
 
 ### 3.4 Bugs, and what was fixed in the port
 
-| # | Problem (in the port and the MATLAB unless noted) | Effect | Fixed in `Oda2d/*.py` |
+| # | Problem (in the port and the MATLAB unless noted) | Effect | Fixed in `legacy/Oda2d/*.py` |
 |---|---|---|---|
 | B1 | pole loop overwrites scalars `np1, np2` | every fracture gets the last fracture's pole; F, P rank 1 | yes: one pole per fracture |
 | B2 | `sqrt(None)` when a fracture does not slip | crash with slip on | yes |
@@ -383,7 +383,7 @@ compute_permeability(
 | 9 | Slip dilation as in B&B98 eq. 13 (Γ((α+1)/2)), Table 1 defaults. |
 | 10 | a S aᵀ rotation (B3). |
 | 11 | Stress closure in `permeability.py`; σn, τ helper shared with geomechanics (done). |
-| 12 | Fix the port (done), move `Oda2d/` to `legacy/` later. |
+| 12 | Fix the port (done), then move it to `legacy/Oda2d/` (done). |
 | 13 | Citations corrected to 1998 (done). |
 | 14 | Warn about units and require a "metres per map unit" input with closure / slip. |
 | 2c | F0 = Σ L²/A, without π/4. |

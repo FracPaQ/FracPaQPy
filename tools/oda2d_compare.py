@@ -1,11 +1,11 @@
-"""Compare the Oda2d code (Brown & Bruhn 1996) with FracPaQPy's
+"""Compare the Oda2d code (Brown & Bruhn 1998) with FracPaQPy's
 ``compute_permeability`` (Oda 1986).
 
 This is a stage-one testing script: it does not modify either code base.
 
 It runs three things on the same inputs:
 
-1. ``port``      -- the Python port in ``Oda2d/`` (bugs fixed in place, see
+1. ``port``      -- the Python port in ``legacy/Oda2d/`` (bugs fixed in place, see
                     ``docs/oda2d_comparison.md``), driven by scripted answers
                     to its ``input()`` prompts (path shim, no restructuring of
                     the folder).
@@ -47,7 +47,7 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-ODA_DIR = ROOT / "Oda2d"
+ODA_DIR = ROOT / "legacy" / "Oda2d"
 LIDAR = ROOT / "tests" / "data" / "Faults_LiDAR.txt"
 
 sys.path.insert(0, str(ROOT))
@@ -79,7 +79,7 @@ def ccw_east_to_azimuth(phi):
 
 def run_oda2d_port(datafile, area="", c0="", stress="", s_orient="",
                    kmatrix="", k_orient="", slip="n", slip_params=""):
-    """Run ``Oda2d/oda2d.py`` unchanged, answering its prompts.
+    """Run ``legacy/Oda2d/oda2d.py`` unchanged, answering its prompts.
 
     The port returns nothing, so the fabric and permeability tensors are
     captured by wrapping ``dperm`` (called once with the fabric tensor and
