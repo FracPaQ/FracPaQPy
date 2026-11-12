@@ -90,6 +90,12 @@ class TestSlipTendency:
         result = compute_geomechanics(net, sigma1=100, sigma2=50)
         assert result.ts_max > 0
 
+    @pytest.mark.parametrize("s1, s2", [(100, 0), (100, -10), (0, 0), (-5, -10)])
+    def test_non_positive_stress_raises(self, s1, s2):
+        net = _make_network([(0, 0, 10, 10)])
+        with pytest.raises(ValueError, match="positive"):
+            compute_geomechanics(net, sigma1=s1, sigma2=s2)
+
     def test_sigma1_lt_sigma2_raises(self):
         net = _make_network([(0, 0, 50, 50)])
         with pytest.raises(ValueError, match="sigma1"):
