@@ -91,9 +91,47 @@ All runtime dependencies (numpy, matplotlib, networkx, powerlaw, scipy) are
 declared in pyproject.toml and installed automatically.  The [dev] extras
 add pytest and the build tool.
 
+For the graphical interface, add the [gui] extra (PySide6):
+
+  pip install -e ".[gui]"
+
 To use the Jupyter notebook workflow, also install:
 
   pip install notebook
+
+
+QUICK START — GRAPHICAL INTERFACE
+================================================================================
+
+FracPaQPy has a desktop window laid out like the MATLAB FracPaQ GUI.  It uses
+Qt (PySide6, LGPL), an optional extra:
+
+  pip install -e ".[gui]"
+
+Then start it with any of:
+
+  python run_gui.py  [optional node or SVG file]
+  python -m fracpaqpy.gui
+  fracpaqpy-gui                    (after installation)
+
+  - Left:   Browse... for a node file (.txt) or SVG file, set the scaling and
+            the y-axis convention; "Statistics for selected file" lists the
+            trace and segment numbers.
+  - Right:  pick an analysis group (Maps, Lengths, Angles, Fluid flow,
+            Network), set its parameters, then press a plot's "Plot" button,
+            or tick several plots and press Run.
+  - Centre: each plot opens in its own tab with the matplotlib toolbar (zoom,
+            pan) and "Save figure..." (at the DPI set on the right).  Under
+            the plots, "Results" tabulates the key numbers (node counts,
+            connectivity, MLE fit, P21/P20, permeability) and "Log" keeps the
+            full text output.
+  - File menu: save the open plots or run every plot into a folder named
+            after the "Filename tag for this run", save lengths, the results
+            table (CSV) and the log; convert SVG to node files.
+
+If PySide6 is not installed, the same commands open the simpler tkinter
+window (fracpaqpy/gui/app.py).  Both windows use fracpaqpy/gui/controller.py,
+which can also be scripted directly.  Screenshots: docs/gui_screenshots/.
 
 
 QUICK START — JUPYTER NOTEBOOK
