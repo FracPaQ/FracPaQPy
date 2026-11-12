@@ -78,7 +78,6 @@ def plot_intensity_map(
     ax.set_xlabel("X")
     ax.set_ylabel("Y")
     ax.set_title("Estimated Intensity (P21)")
-    ax.set_box_aspect(1) if hasattr(ax, 'set_box_aspect') else None
 
     cb = ax.figure.colorbar(im, ax=ax, orientation="horizontal",
                             pad=0.08, shrink=0.8)
