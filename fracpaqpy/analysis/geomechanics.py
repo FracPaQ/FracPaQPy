@@ -110,9 +110,12 @@ def compute_geomechanics(
     ----------
     network : FractureNetwork
     sigma1 : float
-        Maximum principal stress (compressive positive).
+        Maximum principal stress (compressive positive).  Must be > 0.
     sigma2 : float
-        Minimum principal stress.  Must satisfy ``sigma1 >= sigma2``.
+        Minimum principal stress.  Must be > 0 and satisfy
+        ``sigma1 >= sigma2``.  Tensile (negative) or zero stresses are
+        rejected: in the geological convention all stresses are
+        compressive and positive.
     theta : float
         Orientation of σ1 from Y-axis (North), in degrees (default 0 = N-S).
 
@@ -120,6 +123,11 @@ def compute_geomechanics(
     -------
     GeomechanicsResult
     """
+    if sigma1 <= 0 or sigma2 <= 0:
+        raise ValueError(
+            f"Stresses must be positive (compressive): got sigma1={sigma1}, "
+            f"sigma2={sigma2}."
+        )
     if sigma1 < sigma2:
         raise ValueError(
             f"sigma1 ({sigma1}) must be >= sigma2 ({sigma2})."
