@@ -294,7 +294,7 @@ compute_permeability(
     with F0 = Σ L²/A (Q2c).
   - λ = 0 below the threshold (Q2b). Proposed: mean intersections per line
     N⟨A_ex⟩/A, computed on whole traces, default 3.6, user-editable or off.
-    The observed C_L is reported alongside (see the recommendation in §5).
+    The observed C_L is reported alongside (decided, §5).
   - The result records `connectivity_used`, F0 and the threshold measure.
   - A warning flags a fit extrapolated outside F0 = 7–22.
 - **Units (Q14, Roberto).** When closure or slip is on, `metres_per_unit` is
@@ -371,11 +371,13 @@ compute_permeability(
 | 14 | Warn about units and require a "metres per map unit" input with closure / slip. |
 | 2c | F0 = Σ L²/A, without π/4. |
 | 9 | Slipped fractures: `variance` rule by default, `table1` as an option. |
+| 2b, 2d | λ threshold: mean intersections per line N⟨A_ex⟩/A on whole traces, default N_c = 3.6, user-editable or off; observed C_L reported, with a warning when the two disagree by more than 3× (see below). |
 
-### Recommendation on Q2b / Q2d (threshold), for Roberto to confirm
+### Q2b / Q2d (threshold): reasoning behind the decision
 
-Roberto leans towards mean intersections per line, N⟨A_ex⟩/A. **I agree it
-should be the threshold, with one safeguard.**
+Adopted by Roberto (2026-11-12). Roberto leaned towards mean intersections
+per line, N⟨A_ex⟩/A, and asked for an independent view; it is the threshold,
+with one safeguard.
 
 **Why N⟨A_ex⟩/A fits best:**
 
@@ -427,6 +429,5 @@ segments.
 
 ### Still open for Roberto
 
-- **Q2b / Q2d:** confirm the recommendation above:
-  - N⟨A_ex⟩/A on whole traces, default N_c = 3.6, user-editable or off;
-  - C_L reported, with a warning when the two disagree by more than 3×.
+None for stage one. The next stage is to implement §4 in `compute_permeability`
+and the GUI. That changes analysis code, so it needs Roberto's go-ahead.
