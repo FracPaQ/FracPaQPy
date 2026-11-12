@@ -30,7 +30,7 @@ MATLAB.
 | Aperture | t0 = c0 + c1 tanh(L / c2), default c = [0, 1e-3, 100] (≈1 mm max, B&B98 Fig. 3) | constant (default 1e-3) or a·L^b |
 | Stress closure | B&B98 eq. 12, δ = a + σe ln S, t = t0 − δ; a = t0/3, σe = t0/6 (Table 1) | none |
 | Shear dilation | B&B98 eq. 13 (Brown 1995), if τ > μσn | none |
-| λ | lambfit, **includes the 1/12**: code λ = 0.0210 + 0.0017 F0, but B&B98 eq. 8 gives λ = 0.0162 + 0.0021 F0; both capped at 1/12 | user value in [0, 1], with the 1/12 separate |
+| λ | lambfit, **includes the 1/12**: B&B98 eq. 8, λ = 0.0162 + 0.0021 F0, capped at 1/12 (the original code had 0.0210 + 0.0017 F0) | user value in [0, 1], with the 1/12 separate |
 | K | KP = λ (tr P I − P) + Kmatrix | K = (λ/12)(tr P I − P) |
 | Matrix permeability | anisotropic, independent of stress, linear superposition (B&B98 step 10) | none (host rock impermeable) |
 | Area | prompted, default 1.0 | bounding box of the traces |
@@ -56,11 +56,11 @@ K_max.
 |---|---|---|---|---|---|---|---|---|---|
 | **FracPaQPy defaults** (t = 1e-3, λ = 1) | 1.072e-12 | 9.597e-14 | 22.4 | 11.17 | 0.2315 | 0.01553 | 0.247 | 113.4 | 1 |
 | reference, segments, t = 1e-3, λ_Oda2d = 1/12 | 1.072e-12 | 9.597e-14 | 22.4 | 11.17 | 0.2315 | 0.01553 | 0.247 | 113.4 | 1 |
-| port, segments, t = 1e-3, lambfit (code) | 2.756e-13 | 2.467e-14 | 22.4 | 11.17 | 0.2315 | 0.01553 | 0.247 | 113.4 | 0.2570 |
-| reference, segments, t = 1e-3, lambfit (code) | 2.756e-13 | 2.467e-14 | 22.4 | 11.17 | 0.2315 | 0.01553 | 0.247 | 113.4 | 0.2570 |
-| reference, segments, t = 1e-3, λ from B&B98 eq. 8 | 2.151e-13 | 1.925e-14 | 22.4 | 11.17 | 0.2315 | 0.01553 | 0.247 | 113.4 | 0.2006 |
-| FracPaQPy, λ = 12·lambfit = 0.257 | 2.756e-13 | 2.467e-14 | 22.4 | 11.17 | 0.2315 | 0.01553 | 0.247 | 113.4 | 0.2570 |
-| reference, segments, Oda2d defaults (tanh t, lambfit) | 4.118e-15 | 1.368e-16 | 24.6 | 30.11 | 0.2315 | 0.01553 | 0.247 | 113.4 | 0.2570 |
+| port, segments, t = 1e-3, lambfit (eq. 8) | 2.151e-13 | 1.925e-14 | 22.4 | 11.17 | 0.2315 | 0.01553 | 0.247 | 113.4 | 0.2006 |
+| reference, segments, t = 1e-3, lambfit (eq. 8) | 2.151e-13 | 1.925e-14 | 22.4 | 11.17 | 0.2315 | 0.01553 | 0.247 | 113.4 | 0.2006 |
+| FracPaQPy, λ = 12·lambfit = 0.2006 | 2.151e-13 | 1.925e-14 | 22.4 | 11.17 | 0.2315 | 0.01553 | 0.247 | 113.4 | 0.2006 |
+| reference, segments, t = 1e-3, original lambfit.m coefficients | 2.756e-13 | 2.467e-14 | 22.4 | 11.17 | 0.2315 | 0.01553 | 0.247 | 113.4 | 0.2570 |
+| reference, segments, Oda2d defaults (tanh t, lambfit eq. 8) | 3.215e-15 | 1.068e-16 | 24.6 | 30.11 | 0.2315 | 0.01553 | 0.247 | 113.4 | 0.2006 |
 | reference, **whole traces**, t = 1e-3, λ_Oda2d = 1/12 | 1.095e-12 | 7.313e-14 | 22.3 | 14.97 | 0.7738 | 0.03496 | 0.8088 | 114.2 | 1 |
 
 FracPaQPy's reference values (K_max 1.07e-12, K_min 9.60e-14, anisotropy 11.2,
@@ -70,7 +70,7 @@ tr(F2) 0.247) are reproduced. The **unfixed** port gave rank-1 tensors
 **Fixed port against the reference**, with every option on (σ = 10, 2 MPa,
 slip on, Kmatrix = 1e-13, 1e-14 at 30°):
 
-- K_max 1.18189e-13, K_min 1.64224e-14, K_max azimuth 57.80°.
+- K_max 1.14174e-13, K_min 1.50361e-14, K_max azimuth 58.24°.
 - They agree to ≤ 2e-10 (relative), a residual left by writing the input file
   with 10 significant digits.
 - The reference's σn and τ equal `geomechanics.resolve_stress` to 7e-15 MPa.
@@ -145,8 +145,8 @@ direction and fabric tensor.
    - On Faults_LiDAR (F0 = 0.247) the fit is extrapolated far outside its data.
    - The fit does not go to 0 with no fractures: in FracPaQPy's convention
      λ(0) = 0.194 (eq. 8) or 0.252 (code).
-   - The code's coefficients (0.0210, 0.0017) differ from eq. 8
-     (0.0162, 0.0021). The port keeps the code's values, with a comment.
+   - The original code's coefficients (0.0210, 0.0017) differ from eq. 8
+     (0.0162, 0.0021). The port now uses eq. 8 (Roberto, Q2a).
 9. **Matrix permeability.** Added as an anisotropic tensor, independent of
    stress (B&B98 step 10).
 10. **Closure (`walsh`).** δ = a + σe ln S (B&B98 eq. 12, Walsh & Grosenbaugh
@@ -158,7 +158,7 @@ direction and fabric tensor.
     - The aperture variance is σ² = −C π s^(α−1) sec(απ/2) / (2^(α−1) Γ((α+1)/2)²)
       (eq. 13), and the dilated aperture is t0 + 3σ.
     - Slip is applied before closure (steps 7–8).
-    - After slip the code sets σe = √m0. The paper does not state this (Q9b).
+    - After slip the code sets σe = √m0. The paper does not state this (Q9, §3.5).
 
 ### 3.4 Bugs, and what was fixed in the port
 
@@ -177,7 +177,7 @@ direction and fabric tensor.
 | – | tensile stresses and negative Kmatrix accepted | silent | `ValueError` |
 | – | "Brown & Bruhn 1996" | wrong citation | → 1998, JGR 103(B2) (Roberto) |
 | – | unused `pandas` import | extra dependency | removed |
-| – | lambfit coefficients ≠ B&B98 eq. 8 | λ 28% higher at F0 = 0.247 | **not changed**: comment added, see Q2b |
+| B10 | lambfit coefficients ≠ B&B98 eq. 8 | λ 28% too high at F0 = 0.247 | yes: eq. 8 (Roberto, Q2a) |
 
 B3 evidence: with `a S aᵀ`, the σn and τ from `slipopen` match
 `geomechanics.resolve_stress` and `walsh`'s own `l S lᵀ` to 1e-14 on every
@@ -185,10 +185,83 @@ segment. That is the standard rule for rotating a 2nd-rank tensor, whose rows
 of a are the new axes.
 
 B9 follows Table 1 and the text ("a ≈ σs, σe ≈ σs/2", so a = 2σe). In the
-port, a = 2σe is also applied after slip, where σe = √m0 (Q9b).
+port, a = 2σe is also applied after slip, where σe = √m0 (Q9, §3.5).
 
 Not fixed: the rose diagram is still a TODO. The MATLAB files keep their
 syntax errors, `c(2,2)` is never set, and `getangle` has `*180*pi`.
+
+### 3.5 Answers to Q2c (2D F0) and Q9 (slip rules)
+
+**Q2c – F0 for 2D trace maps. Recommendation: F0 = Σ L² / A, without π/4.**
+
+- **The π/4 belongs to 3D discs.** In Oda's 3D F0 = ρ(π/4)⟨r³⟩ (B&B98 eq. 6),
+  the factor comes from penny-shaped cracks: disc area πr²/4 times diameter r.
+  A crack in a 2D map is a line, and the same construction gives
+  L (length) × L = L², with no π/4.
+- **Consistency.** Both codes already build P = (1/A) Σ t³ L n n and
+  F2 = (1/A) Σ L² n n without π/4, and F0 = tr(F2). Putting π/4 into F0 alone
+  would make F0 ≠ tr(F2).
+- **It has a known 2D meaning.** Σ L²/A = ρ⟨L²⟩ is the standard 2D
+  density for random sticks. Percolation occurs at ρL² ≈ 5.64 for isotropic
+  sticks of equal length (Pike & Seager 1974, Phys. Rev. B 10, 1421; Mertens &
+  Moore 2012, Phys. Rev. E 86, 061109). The λ threshold can then be a
+  physically defined number.
+- **Caveat.** Eq. 8 was fitted to F0 values in Oda et al. (1987, Fig. 12),
+  and whether those were computed in 2D or 3D has not been verified. Using
+  the fit with a 2D F0 is an assumption whichever way F0 is normalised.
+  On Faults_LiDAR, π/4 changes F0 from 0.247 to 0.194.
+
+**Q2b – a threshold below which λ = 0.** There are three candidate measures.
+All three put Faults_LiDAR (582 segments, 214 traces, 590 × 634 m box) far
+below its threshold, so λ = 0 for this sample:
+
+| Measure | Critical value | Faults_LiDAR |
+|---|---|---|
+| F0 = Σ L²/A (isotropic, equal-length sticks) | ≈ 5.64 | 0.247 (segments), 0.809 (traces) |
+| N⟨A_ex⟩/A = mean intersections per line, ⟨A_ex⟩ = ⟨LᵢLⱼ\|sin Δθ\|⟩ (anisotropy-aware; Balberg et al. 1984, Phys. Rev. B 30, 3933) | ≈ 3.6 | 0.038 (segments), 0.080 (traces) |
+| C_L = 4(N_Y + N_X)/(N_I + N_Y), connections per line from FracPaQPy's own I-Y-X topology (Sanderson & Nixon 2015, J. Struct. Geol. 72, 55–66) | ≈ 3.6 (to verify) | 1.09 |
+
+- **The stick model ignores topology.** The first two measures assume randomly
+  placed sticks. A real map with many Y-nodes (95 here) is better connected
+  than random sticks of the same density. C_L is measured from the map, so it
+  takes that into account.
+- **Thresholds are per fracture.** Splitting a trace into segments lowers
+  F0 and N⟨A_ex⟩/A (×3 and ×2 here). So the threshold should probably be
+  tested on whole traces, even though the tensors stay on segments (Q2d).
+- **A threshold is a cut-off, not a curve.** Above the threshold, eq. 8 gives
+  λ_FracPaQPy ≥ 0.194 + 0.0252 × 5.64 = 0.34. The jump is from 0 to about
+  0.34; λ does not rise smoothly from 0.
+
+**Q9 – slipped fractures.** B&B98 gives the slip variance (eq. 13) and
+"mean aperture ≈ 3σ". It does not say how this combines with t0, or what
+Walsh σe to use afterwards. Three rules, with s = √m0 and a = 2σe in all of
+them:
+
+| Rule | aperture after slip | σe after slip | Basis |
+|---|---|---|---|
+| `code` | t0 + 3s | s | original code (the port keeps it) |
+| `table1` | t0 + 3s | t/6 | authors' additive dilation; Table 1 (σe = t/6, a = t/3) applied to the new aperture |
+| `variance` | 3√((t0/3)² + s²) | t/6 | initial and slip apertures treated as independent, so variances add; mean = 3σ; Table 1 on the new aperture |
+
+| Stress (MPa), σ1 direction | Segments slipping | K_max code / table1 / variance | K_max/K_min code / table1 / variance |
+|---|---|---|---|
+| 10, 2, E | 78 | 7.49e-14 / 6.54e-14 / 4.17e-14 | 3.58 / 4.07 / 5.25 |
+| 10, 2, N | 464 | 7.61e-13 / 9.44e-13 / 3.72e-13 | 17.9 / 23.0 / 21.5 |
+| 5, 0.5, E | 127 | 2.20e-13 / 2.03e-13 / 1.18e-13 | 4.29 / 4.60 / 5.61 |
+
+The rules differ by up to 2.5× in K_max and shift the K_max azimuth by up to
+11°.
+
+- **σe after slip: `table1` or `variance`.** The `code` rule sets σe = s,
+  which drops the factor ½ in Table 1 (σe = σ/2) and ignores t0. Both
+  alternatives apply Table 1 to the new aperture.
+- **Dilated aperture: `variance` is more consistent.** Brown (1995) derives
+  the slip variance for initially mated surfaces. For a fracture that already
+  has an aperture t0, the slip-generated aperture adds to an uncorrelated
+  existing field, so the variances, not the means, should add. The authors
+  instead used t0 + 3s; the text calls it an "aperture increase".
+- **Suggested setup.** Offer `variance` as the default and `table1` as the
+  "as in B&B98" option. This is a judgement call, so it is listed as Q9.
 
 ## 4. Proposed integration design
 
@@ -204,19 +277,32 @@ compute_permeability(
     aperture_model="constant",          # "constant" | "power_law" | "tanh"
     aperture_tanh=(0.0, 1e-3, 100.0),   # (c0, c1, c2): t = c0 + c1 tanh(L / c2)
     connectivity=1.0,                   # float in [0, 1] (as today) or "fit" (Q2)
+    connectivity_threshold=None,        # fit only: lambda = 0 below it (Q2b)
     matrix_permeability=None,           # None = impermeable host rock (default)
                                         # | (k_max, k_min, azimuth_deg), m^2
     stress=None,                        # None | (sigma1, sigma2, azimuth_deg), MPa, > 0
     closure=False,                      # Walsh closure, a = t0/3, sigma_e = t0/6
     slip=None,                          # None | dict(C=8.3e-6, D=2.41, mu=0.6, beta=0.001)
+    slip_rule="variance",               # "variance" | "table1" (Q9)
+    metres_per_unit=None,               # required with closure / slip (Q14)
 )
 ```
 
 - **λ, both options (Roberto).** `connectivity` is either a number in [0, 1],
-  as today, or `"fit"`. With `"fit"`, λ = 12 × λ_B&B98(F0), capped at 1, and
-  the result records `connectivity_used` and F0. When F0 is outside 7–22, a
-  warning flags that the fit is extrapolated. Which coefficients, and the
-  behaviour at F0 → 0, are Q2a/b.
+  as today, or `"fit"`.
+  - With `"fit"`, λ = 12 × (0.0162 + 0.0021 F0), capped at 1 (B&B98 eq. 8),
+    with F0 = Σ L²/A (Q2c).
+  - λ = 0 below the threshold (Q2b): which measure, and its default value, are
+    Q2b/Q2d.
+  - The result records `connectivity_used`, F0 and the threshold measure.
+  - A warning flags a fit extrapolated outside F0 = 7–22.
+- **Units (Q14, Roberto).** When closure or slip is on, `metres_per_unit` is
+  required (`ValueError` otherwise).
+  - Lengths are converted to metres for slip (s = βL, C in m^(3−α)) and for
+    the closure floor.
+  - The apertures and K are then in metres and m².
+  - A warning always states the unit assumption ("1 map unit = x m; stresses
+    in MPa").
 - **Stress.** σ1 and σ2 use the same `theta` convention as
   `compute_geomechanics`, and σ ≤ 0 raises `ValueError`.
   - **Done:** σn and τ come from the new
@@ -253,7 +339,9 @@ compute_permeability(
   - a "closure (Walsh)" checkbox;
   - an "allow slip" checkbox with C, D, μ and β (B&B98 Table 1 defaults);
   - validation: σ > 0, 2 < D < 3, μ ≥ 0, 0 < β ≤ 1;
-  - a note that map units must be metres.
+  - a **required "metres per map unit" field**, pre-filled from the load
+    scale. A warning appears when it is still 1 for data that look like
+    pixels.
 - **Results table:** add K_max azimuth, λ used, mean aperture and the
   fraction of fractures slipping.
 - **Optional plot:** aperture vs length (B&B98 Fig. 3).
@@ -266,6 +354,8 @@ compute_permeability(
 |---|---|
 | 1 | Utah_OA-Sills.txt is dip / azimuth pairs, not a valid oda2d input. |
 | 2 | Offer both: a user-set λ and a fitted λ. |
+| 2a | Use B&B98 eq. 8 coefficients; port's `lambfit` changed (done). |
+| 2b | λ = 0 below a threshold. |
 | 3 | Keep segments. |
 | 4 | Add tanh as an extra aperture option. |
 | 5 | Default: impermeable host rock; optional user matrix permeability. |
@@ -277,26 +367,21 @@ compute_permeability(
 | 11 | Stress closure in `permeability.py`; σn, τ helper shared with geomechanics (done). |
 | 12 | Fix the port (done), move `Oda2d/` to `legacy/` later. |
 | 13 | Citations corrected to 1998 (done). |
+| 14 | Warn about units and require a "metres per map unit" input with closure / slip. |
 
 ### Still open for Roberto
 
-- **Q2a – fit coefficients.** Use B&B98 eq. 8 (λ = 0.0162 + 0.0021 F0, as
-  published), or the code's 0.0210 + 0.0017 F0? I suggest the published eq. 8.
-  Should the port's `lambfit` then be changed to match it?
-- **Q2b – λ → 0.** The fit gives λ_FracPaQPy = 0.19 at F0 = 0, but you want 0.
-  Options:
-  - (a) λ = 0 only when there are no fractures, and the fit otherwise;
-  - (b) a threshold below which λ = 0 (e.g. F0 ≈ 3–6, Panda & Kulatilake
-    1999, not yet read in full);
-  - (c) a fit forced through the origin.
-- **Q2c – 2D F0.** The fit was built on a 3D F0 (eq. 6, with π/4). Use
-  Σ L²/A as Oda2d does, or include a π/4 factor?
-- **Q9a – dilated aperture.** The code uses t0 + 3σ; B&B98 says "the mean
-  aperture to be used … is approximately t = 3σ". Is it additive to t0, as in
-  the code?
-- **Q9b – σe after slip.** The code sets σe = √m0 for a slipped fracture,
-  which the paper does not state, and the port now uses a = 2σe there. Keep
-  this, or use σe = t/6 with the dilated aperture t?
-- **Q14 – units.** Should the stress options require map units in metres?
-  Options: (i) a warning, (ii) a required "metres per map unit" input,
-  (iii) nothing.
+- **Q2c – 2D F0.** My recommendation is Σ L²/A, without π/4 (§3.5). Do you
+  agree?
+- **Q2b – threshold measure and value.** Which measure, and what default?
+  - F0 ≥ 5.64;
+  - intersections per line N⟨A_ex⟩/A ≥ 3.6;
+  - connections per line C_L ≥ 3.6 from the map topology.
+
+  All three give λ = 0 for Faults_LiDAR. User-editable with a default?
+- **Q2d – where to test the threshold.** Test it on whole traces while the
+  tensors stay on segments?
+- **Q9 – slipped fractures.** Default `variance`, with `table1` as the
+  "as in B&B98" option (§3.5)? The port keeps the original `code` rule.
+- **C_L threshold source.** The ≈ 3.6 value for C_L needs checking in
+  Sanderson & Nixon (2015) before it is used.

@@ -153,14 +153,27 @@ def polvect(theta):
     return np.column_stack([-np.sin(a), np.cos(a)])
 
 
-def lambfit(F0):
-    """lambfit.m coefficients (Oda2d convention, includes the 1/12)."""
+def lambfit(F0, threshold=None):
+    """Brown & Bruhn (1998) eq. 8, as in the port (Oda2d convention, includes
+    the 1/12).  ``threshold``: lambda = 0 when F0 is below it (Roberto, Q2b)."""
+    if threshold is not None and F0 < threshold:
+        return 0.0
+    return min(0.0162 + 0.0021 * F0, 1.0 / 12.0)
+
+
+def lambfit_code(F0):
+    """Coefficients of the original lambfit.m (not the published eq. 8)."""
     return min(0.0210 + 0.0017 * F0, 0.0833)
 
 
-def lambfit_paper(F0):
-    """Brown & Bruhn (1998) eq. 8 (Oda2d convention, includes the 1/12)."""
-    return min(0.0162 + 0.0021 * F0, 1.0 / 12.0)
+def percolation_parameter(lengths, strikes, area):
+    """Mean number of intersections per line for randomly placed sticks,
+    N <A_ex> / A with <A_ex> = <L_i L_j |sin(theta_i - theta_j)|>
+    (Balberg et al. 1984).  Critical value about 3.6 in 2D."""
+    L = np.asarray(lengths, float)
+    th = np.deg2rad(strikes)
+    s = np.abs(np.sin(th[:, None] - th[None, :]))
+    return float(len(L) * (L[:, None] * L[None, :] * s).mean() / area)
 
 
 def slipopen(t0, diam, n, S, C, D, mu, F):
@@ -192,12 +205,24 @@ def walsh(t0, n, S, A, B):
 
 def oda2d_reference(theta, diam, area=1.0, c0=(0.0, 0.001, 100.0),
                     apertures=None, stress=(0.0, 0.0), s_orient=0.0,
-                    kmatrix=(0.0, 0.0), k_orient=0.0, slip=None, lam=None):
+                    kmatrix=(0.0, 0.0), k_orient=0.0, slip=None, lam=None,
+                    slip_rule="code"):
     """What oda2d.m computes once its bugs are fixed.
 
     ``apertures`` overrides the tanh law ``t0 = c0[0] + c0[1] tanh(L / c0[2])``.
     ``slip`` = (C, D, mu, F) switches on slipopen.  ``lam`` overrides lambfit
-    (Oda2d convention: includes the 1/12).
+    (Oda2d convention: includes the 1/12); ``"code"`` uses the original
+    lambfit.m coefficients.
+
+    ``slip_rule`` (open question Q9) sets the aperture and Walsh sigma_e of a
+    fracture that slips, with s_slip = sqrt(m0):
+
+    * ``"code"``     t = t0 + 3 s_slip, sigma_e = s_slip   (original code, port)
+    * ``"table1"``   t = t0 + 3 s_slip, sigma_e = t / 6     (Table 1 on the new t)
+    * ``"variance"`` t = 3 sqrt((t0/3)^2 + s_slip^2), sigma_e = t / 6
+                     (independent variances add; mean aperture = 3 sigma)
+
+    In every case a = 2 sigma_e (B&B98 Table 1).
     """
     theta = np.asarray(theta, float)
     diam = np.asarray(diam, float)
@@ -220,8 +245,16 @@ def oda2d_reference(theta, diam, area=1.0, c0=(0.0, 0.001, 100.0),
             if m0 is None:
                 wB = t0[i] / 6
             else:
-                wB = np.sqrt(m0)
                 nslip += 1
+                if slip_rule == "code":
+                    wB = np.sqrt(m0)
+                elif slip_rule == "table1":
+                    wB = t1 / 6
+                elif slip_rule == "variance":
+                    t1 = 3 * np.sqrt((t0[i] / 3) ** 2 + m0)
+                    wB = t1 / 6
+                else:
+                    raise ValueError(slip_rule)
         else:
             t1, wB = t0[i], t0[i] / 6
         t[i] = walsh(t1, n[i], S, 2 * wB, wB)
@@ -229,8 +262,8 @@ def oda2d_reference(theta, diam, area=1.0, c0=(0.0, 0.001, 100.0),
     P = (n * (t ** 3 * diam / area)[:, None]).T @ n
     if lam is None:
         lam_used = lambfit(F0)
-    elif lam == "paper":
-        lam_used = lambfit_paper(F0)
+    elif lam == "code":
+        lam_used = lambfit_code(F0)
     else:
         lam_used = lam
     KP = lam_used * (np.trace(P) * np.eye(2) - P) + Km
@@ -330,14 +363,14 @@ def cases():
                      run_fracpaqpy(net_l)))
         rows.append(("LiDAR", "Oda2d reference, segments, t=1e-3, lambda_oda=1/12",
                      oda2d_reference(th_l, segL, area=A, apertures=1e-3, lam=lam1)))
-        rows.append(("LiDAR", "Oda2d port (fixed), segments, t=1e-3, lambfit",
+        rows.append(("LiDAR", "Oda2d port (fixed), segments, t=1e-3, lambfit (eq. 8)",
                      run_oda2d_port(lid_file, area=str(A), c0="0.001 0 1")))
-        rows.append(("LiDAR", "Oda2d reference, segments, t=1e-3, lambfit",
+        rows.append(("LiDAR", "Oda2d reference, segments, t=1e-3, lambfit (eq. 8)",
                      oda2d_reference(th_l, segL, area=A, apertures=1e-3)))
         rows.append(("LiDAR", "Oda2d reference, segments, Oda2d defaults (tanh, lambfit)",
                      oda2d_reference(th_l, segL, area=A)))
-        rows.append(("LiDAR", "Oda2d reference, segments, t=1e-3, lambda eq. 8 (paper)",
-                     oda2d_reference(th_l, segL, area=A, apertures=1e-3, lam="paper")))
+        rows.append(("LiDAR", "Oda2d reference, segments, t=1e-3, original lambfit.m coefficients",
+                     oda2d_reference(th_l, segL, area=A, apertures=1e-3, lam="code")))
         ref_lf = oda2d_reference(th_l, segL, area=A, apertures=1e-3)
         rows.append(("LiDAR", f"FracPaQPy, lambda=12*lambfit = {ref_lf['lam_fpq']:.4f}",
                      run_fracpaqpy(net_l, connectivity=ref_lf["lam_fpq"])))
@@ -413,6 +446,41 @@ def port_vs_reference_stress():
 
 
 
+def slip_rule_cases():
+    """Q9: the three candidate rules for a slipped fracture."""
+    net_l = load_node_file(str(LIDAR))
+    strike, segL = segments_of(net_l)
+    th = strike_to_theta(strike)
+    out = []
+    for s, orient in [((10, 2), 0.0), ((10, 2), 90.0), ((5, 0.5), 0.0)]:
+        for rule in ("code", "table1", "variance"):
+            r = oda2d_reference(th, segL, area=net_l.domain_area, apertures=1e-3,
+                                lam=1 / 12, stress=s, s_orient=orient,
+                                slip=(8.3e-6, 2.41, 0.6, 0.001), slip_rule=rule)
+            out.append((f"{s[0]}, {s[1]} MPa, S1 {orient:.0f} deg CCW from E", rule, r))
+    return out
+
+
+def connectivity_numbers():
+    """Q2b/Q2c: F0 and percolation numbers for Faults_LiDAR."""
+    net_l = load_node_file(str(LIDAR))
+    strike, segL = segments_of(net_l)
+    A = net_l.domain_area
+    tL = np.array([t.chord_length for t in net_l.traces])
+    tP = np.array([t.polyline_length for t in net_l.traces])
+    tA = np.array([t.mean_angle for t in net_l.traces])
+    from fracpaqpy.analysis.network import classify_nodes, connectivity_fractions
+    classify_nodes(net_l)
+    c = connectivity_fractions(net_l)
+    # Sanderson & Nixon (2015): connections per line C_L = 4 (Y + X) / (I + Y)
+    C_L = 4 * (c["nY"] + c["nX"]) / (c["nI"] + c["nY"])
+    return dict(C_L=float(C_L),F0_segments=float(np.sum(segL ** 2) / A),
+                F0_traces=float(np.sum(tP ** 2) / A),
+                F0_segments_pi4=float(np.pi / 4 * np.sum(segL ** 2) / A),
+                nex_segments=percolation_parameter(segL, strike, A),
+                nex_traces=percolation_parameter(tL, tA, A))
+
+
 def _fmt(r):
     return (f"{r['K_max']:.3e} | {r['K_min']:.3e} | {r['K_az']:.1f} | "
             f"{r['anis']:.2f} | {r['F_max']:.4g} | {r['F_min']:.4g} | "
@@ -436,6 +504,16 @@ def main():
         print(f"| {label} | {slip} | {r['mean_aperture']:.3e} | {r['n_slip']} | "
               f"{r['K_max']:.3e} | {r['K_min']:.3e} | {r['K_az']:.1f} | "
               f"{r['anis']:.2f} |")
+    print()
+    print("Slip rule variants (Q9; reference, t0 = 1e-3, lambda = 1):")
+    print()
+    print("| Stress | rule | slipping | mean t | K_max | K_min | K_max azimuth | K_max/K_min |")
+    print("|---|---|---|---|---|---|---|---|")
+    for label, rule, r in slip_rule_cases():
+        print(f"| {label} | {rule} | {r['n_slip']} | {r['mean_aperture']:.3e} | "
+              f"{r['K_max']:.3e} | {r['K_min']:.3e} | {r['K_az']:.1f} | {r['anis']:.2f} |")
+    print()
+    print("Connectivity numbers (Faults_LiDAR):", connectivity_numbers())
     print()
     print("Fixed port vs reference (Faults_LiDAR, S = 10, 2, slip on, Kmatrix on):")
     print()

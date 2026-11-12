@@ -14,12 +14,12 @@ def lambfit(Fo):
     - lm: Estimated lambda value
     """
     
-    # NB: Brown & Bruhn (1998) eq. 8 gives lambda = 0.0162 + 0.0021 F0;
-    # the coefficients below are those of the original MATLAB code.
-    lm = 0.0210 + 0.0017 * Fo
+    # Brown & Bruhn (1998) eq. 8 (least-squares fit to Oda et al. 1987,
+    # Fig. 12). The original MATLAB code used 0.0210 + 0.0017 * Fo.
+    lm = 0.0162 + 0.0021 * Fo
     
     # Ensure that the maximum value for lambda is 0.0833
-    if lm > 0.0833:
-        lm = 0.0833
+    if lm > 1.0 / 12.0:
+        lm = 1.0 / 12.0
 
     return lm
