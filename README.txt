@@ -114,8 +114,10 @@ Then start it with any of:
   python -m fracpaqpy.gui
   fracpaqpy-gui                    (after installation)
 
-  - Left:   Browse... for a node file (.txt) or SVG file, set the scaling and
-            the y-axis convention; "Statistics for selected file" lists the
+  - Left:   Browse... for a node file (.txt) or SVG file, set the scaling,
+            the length unit (px, mm, cm, m or km) and the y-axis convention.
+            The unit only labels plots and tables, e.g. x [km], P21 [km^-1];
+            nothing is converted. "Statistics for selected file" lists the
             trace and segment numbers.
   - Right:  pick an analysis group (Maps, Lengths, Angles, Network,
             Geomechanics, Fluid flow), set its parameters, then press a
