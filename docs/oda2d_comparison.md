@@ -446,7 +446,8 @@ segments.
 
 ### Still open for Roberto
 
-- **Q15 – length for the aperture laws and slip.** B&B98 scales slip with the
-  fracture length (slip = βr), but FracPaQPy has always scaled the power-law
-  aperture with the segment length. `scale_with` keeps "segment" as the
-  default for both; should slip (or both) default to "trace"?
+None.
+
+Q15 was decided by Roberto on 2026-11-12: the aperture laws and slip both
+keep using the segment length by default (`scale_with="segment"`), and
+`"trace"` remains available as an option.
