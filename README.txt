@@ -8,7 +8,7 @@ or SVG input, targeting structural geologists and rock mechanics researchers.
 
 Version:  0.1.0
 Authors:  Roberto Rizzo, David Healy
-Licence:  See LICENSE file
+Licence:  GNU General Public License v3 (GPL-3.0); see LICENSE.txt
 
 FracPaQPy can be used in three ways: a desktop window laid out like the MATLAB
 FracPaQ GUI, a Jupyter notebook, or a stand-alone script.  All three call the
