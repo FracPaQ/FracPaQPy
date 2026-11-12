@@ -5,7 +5,8 @@ Follows MATLAB guiFracPaQ2Dpattern.m plotting conventions:
 - ``imagesc`` equivalent via ``ax.imshow()``
 - Reversed 'hot' colourmap (black = high, white = low)
 - Colorbar below the map
-- Y-axis inverted at plot time (data model keeps Y-up)
+- Y-axis inverted at plot time for screen coordinates (y_is_north=False);
+  kept upright for geographic coordinates (data model never flips Y)
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ from __future__ import annotations
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 import numpy as np
+
+from ._orient import orient_y_axis
 
 from ..analysis.intensity_density import ScanCircleResult
 from ..analysis.geomechanics import GeomechanicsResult
@@ -71,7 +74,7 @@ def plot_intensity_map(
 
     ax.set_xlim(xmin, xmax)
     ax.set_ylim(ymin, ymax)
-    ax.invert_yaxis()
+    orient_y_axis(ax, network)
     ax.set_xlabel("X")
     ax.set_ylabel("Y")
     ax.set_title("Estimated Intensity (P21)")
@@ -131,7 +134,7 @@ def plot_density_map(
 
     ax.set_xlim(xmin, xmax)
     ax.set_ylim(ymin, ymax)
-    ax.invert_yaxis()
+    orient_y_axis(ax, network)
     ax.set_xlabel("X")
     ax.set_ylabel("Y")
     ax.set_title("Estimated Density (P20)")
@@ -184,7 +187,7 @@ def plot_scan_circles(
 
     ax.set_xlim(xmin, xmax)
     ax.set_ylim(ymin, ymax)
-    ax.invert_yaxis()
+    orient_y_axis(ax, network)
     ax.set_aspect("equal")
     ax.set_xlabel("X")
     ax.set_ylabel("Y")
@@ -236,7 +239,7 @@ def _tendency_map(
 
     ax.set_xlim(xmin, xmax)
     ax.set_ylim(ymin, ymax)
-    ax.invert_yaxis()
+    orient_y_axis(ax, network)
     ax.set_aspect("equal")
     ax.set_xlabel("X")
     ax.set_ylabel("Y")
@@ -326,7 +329,7 @@ def _segment_attribute_map(
 
     ax.set_xlim(xmin, xmax)
     ax.set_ylim(ymin, ymax)
-    ax.invert_yaxis()
+    orient_y_axis(ax, network)
     ax.set_aspect("equal")
     ax.set_xlabel("X")
     ax.set_ylabel("Y")

@@ -16,6 +16,7 @@ import matplotlib.pyplot as plt
 import networkx as nx
 
 from ..core.data_model import FractureNetwork
+from ._orient import orient_y_axis
 
 
 def plot_node_map(network, ax=None, marker_size=4, title_extra='',
@@ -75,7 +76,7 @@ def plot_node_map(network, ax=None, marker_size=4, title_extra='',
     ax.grid(True, alpha=0.3)
     ax.set_xlabel('X')
     ax.set_ylabel('Y')
-    ax.invert_yaxis()
+    orient_y_axis(ax, network)
 
     if handles:
         ax.legend(handles=handles, loc='lower center',
@@ -158,7 +159,7 @@ def plot_primal_graph(network, ax=None, edge_color='steelblue',
                            linewidths=0.3)
 
     ax.set_aspect('equal')
-    ax.invert_yaxis()
+    orient_y_axis(ax, network)
     ax.set_xlabel('X')
     ax.set_ylabel('Y')
     ax.set_title(f'Primal graph\n'
@@ -226,7 +227,7 @@ def plot_dual_graph_map(network, G_dual, ax=None, node_scale=30,
                            linewidths=0.3)
 
     ax.set_aspect('equal')
-    ax.invert_yaxis()
+    orient_y_axis(ax, network)
     ax.set_xlabel('X')
     ax.set_ylabel('Y')
     ax.set_title(f'Dual graph (geographic layout)\n'

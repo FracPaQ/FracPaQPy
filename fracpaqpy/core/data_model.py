@@ -134,6 +134,11 @@ class FractureNetwork:
     nodes_Y: list = field(default_factory=list)
     nodes_X: list = field(default_factory=list)
     graph: nx.Graph | None = None
+    # Coordinate convention of the source data.  False (default) = screen/image
+    # coordinates (Y increases downward, as in MATLAB FracPaQ); plots then
+    # invert the Y axis.  True = geographic coordinates (Y = North); plots keep
+    # the Y axis upright.
+    y_is_north: bool = False
 
     @property
     def n_traces(self) -> int:

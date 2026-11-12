@@ -52,6 +52,7 @@ def _build_network(
         traces=traces,
         domain_area=area,
         domain_bounds=(xmin, xmax, ymin, ymax),
+        y_is_north=y_is_north,
     )
 
 
