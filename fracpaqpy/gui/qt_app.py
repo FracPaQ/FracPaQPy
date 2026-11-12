@@ -702,8 +702,7 @@ class FracPaQWindow(QMainWindow):
                       "Scan circles (Mauldon et al. 2001), to compare connectivity with "
                       "fracture intensity and density. Automatic radius = median trace "
                       "chord length.")
-        f.addRow("Circle radius", self._dspin("radius", 0.0, 1e9, 4, 1.0, auto=True,
-                                              suffix=" map units"))
+        f.addRow("Circle radius", self._dspin("radius", 0.0, 1e9, 4, 1.0, auto=True))
         f.addRow("Circles per axis", self._spin("n_circles", 0, 500, auto=True))
         self._plots(f, gid, ["p21", "p20", "scan_circles"])
         self._extra(f, "Save P21 and P20 grids...", lambda: self.save_intensity())
@@ -842,8 +841,6 @@ class FracPaQWindow(QMainWindow):
         if path:
             self.load(path)
 
-    LENGTH_SPINS = ("snap_radius", "radius")
-
     @staticmethod
     def _load_key(p):
         return (str(p["scale"]).strip(), bool(p["y_is_north"]), p["unit"])
@@ -851,8 +848,6 @@ class FracPaQWindow(QMainWindow):
     def _unit_changed(self):
         u = self.widgets["unit"].currentData()
         self.scale_label.setText(f"Scaling\n({u or 'units'} per pixel)")
-        for key in self.LENGTH_SPINS:             # radii are in coordinate units
-            self.widgets[key].setSuffix(f" {u}" if u else " map units")
         self._reload_if_changed()
 
     def _reload_if_changed(self):
