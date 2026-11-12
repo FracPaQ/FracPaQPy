@@ -167,3 +167,31 @@ class TestAngleLengthCrossPlot:
         ax = plot_angle_length_crossplot(angles, lengths)
         assert isinstance(ax, plt.Axes)
         plt.close("all")
+
+
+def test_p21_and_p20_maps_keep_the_domain_limits():
+    """The P21 map must not pad its axes beyond the domain (it used to force a
+    square box, which stretched the y-limits of an elongated map)."""
+    import os
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from fracpaqpy.core.data_model import FractureNetwork, build_trace
+    from fracpaqpy.analysis.intensity_density import compute_intensity
+    from fracpaqpy.plotting.maps import plot_density_map, plot_intensity_map
+
+    rng = np.random.default_rng(0)
+    traces = []
+    for i in range(60):                       # an elongated 30 x 7 domain
+        x, y = rng.uniform(0, 28), rng.uniform(0, 6)
+        traces.append(build_trace(np.array([[x, y], [x + 2, y + 1]]), trace_id=i))
+    net = FractureNetwork(traces=traces, domain_bounds=(0, 30, 0, 7), domain_area=210.0)
+    scan = compute_intensity(net)
+    limits = []
+    for plot in (plot_intensity_map, plot_density_map):
+        fig = Figure(figsize=(7, 7.5), layout="constrained")
+        FigureCanvasAgg(fig)
+        ax = fig.add_subplot()
+        plot(scan, network=net, ax=ax)
+        fig.canvas.draw()
+        limits.append(sorted(ax.get_ylim()))
+    np.testing.assert_allclose(limits[0], limits[1])
