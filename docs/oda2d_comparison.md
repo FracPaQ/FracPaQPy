@@ -260,8 +260,8 @@ The rules differ by up to 2.5× in K_max and shift the K_max azimuth by up to
   has an aperture t0, the slip-generated aperture adds to an uncorrelated
   existing field, so the variances, not the means, should add. The authors
   instead used t0 + 3s; the text calls it an "aperture increase".
-- **Suggested setup.** Offer `variance` as the default and `table1` as the
-  "as in B&B98" option. This is a judgement call, so it is listed as Q9.
+- **Decided (Roberto, Q9):** `variance` is the default and `table1` is the
+  "as in B&B98" option. The port keeps the original `code` rule.
 
 ## 4. Proposed integration design
 
@@ -292,8 +292,9 @@ compute_permeability(
   as today, or `"fit"`.
   - With `"fit"`, λ = 12 × (0.0162 + 0.0021 F0), capped at 1 (B&B98 eq. 8),
     with F0 = Σ L²/A (Q2c).
-  - λ = 0 below the threshold (Q2b): which measure, and its default value, are
-    Q2b/Q2d.
+  - λ = 0 below the threshold (Q2b). Proposed: mean intersections per line
+    N⟨A_ex⟩/A, computed on whole traces, default 3.6, user-editable or off.
+    The observed C_L is reported alongside (see the recommendation in §5).
   - The result records `connectivity_used`, F0 and the threshold measure.
   - A warning flags a fit extrapolated outside F0 = 7–22.
 - **Units (Q14, Roberto).** When closure or slip is on, `metres_per_unit` is
@@ -368,20 +369,64 @@ compute_permeability(
 | 12 | Fix the port (done), move `Oda2d/` to `legacy/` later. |
 | 13 | Citations corrected to 1998 (done). |
 | 14 | Warn about units and require a "metres per map unit" input with closure / slip. |
+| 2c | F0 = Σ L²/A, without π/4. |
+| 9 | Slipped fractures: `variance` rule by default, `table1` as an option. |
+
+### Recommendation on Q2b / Q2d (threshold), for Roberto to confirm
+
+Roberto leans towards mean intersections per line, N⟨A_ex⟩/A. **I agree it
+should be the threshold, with one safeguard.**
+
+**Why N⟨A_ex⟩/A fits best:**
+
+1. **It rests on the same assumptions as Oda's model.** Oda's tensor assumes
+   that fractures sit at random positions (B&B98 §2.1: only length,
+   orientation, aperture and stiffness matter). The excluded-area number is
+   the percolation parameter for exactly that random-position network.
+   So the λ threshold and K use the same assumptions.
+2. **It accounts for orientation.** Oda (1986, quoted in B&B98) notes that
+   nearly parallel fractures are poorly connected however dense they are, and
+   that is why λ depends on both F0 and anisotropy (eq. 5). The |sin Δθ|
+   term captures this, whereas F0 ≥ 5.64 holds only for isotropic sticks.
+3. **It is unit-free and has a well-established critical value, ≈ 3.6**
+   (Balberg et al. 1984). This holds for polydisperse lengths, because
+   ⟨A_ex⟩ uses ⟨LᵢLⱼ⟩.
+
+**The safeguard.** On Faults_LiDAR the map itself shows C_L = 1.09
+connections per line, but random sticks of the same lengths and orientations
+would give only 0.080 intersections per line. That is 14× fewer. Real fault
+maps are clustered, and many fractures abut others at Y-nodes, so they
+are far better connected than the random-position model predicts. Here the
+Oda assumption itself is doubtful, not just the threshold. So:
+
+- **λ = 0 when N⟨A_ex⟩/A < N_c.** Default N_c = 3.6, user-editable, or "off"
+  to use the fit with no threshold.
+- **Always report the observed C_L next to it.** Warn when the two disagree
+  strongly, say by more than 3×: "this network is more (or less) connected
+  than Oda's random-position model assumes; treat K with caution".
+- **Do not use C_L as the threshold.** It depends on the snapping radius, and
+  it measures the real topology, which Oda's K does not model. Its critical
+  value (≈ 3.6) would also need checking in Sanderson & Nixon (2015).
+
+**Q2d: test the threshold on whole traces.** Percolation counts
+intersections between distinct fractures. Consecutive segments of one trace
+share an end node and are not separate fractures, so treating them as
+independent sticks is wrong: on Faults_LiDAR it halves N⟨A_ex⟩/A. Use each
+trace's polyline length and length-weighted mean strike. The tensors stay on
+segments.
+
+**Two further caveats, to state in the docs:**
+
+- **Finite maps.** 3.6 is the critical value for infinite networks. For a map
+  whose traces are not much shorter than the map itself, the transition is
+  gradual and the threshold is only indicative.
+- **λ jumps at the threshold.** Above it, eq. 8 gives λ_FracPaQPy ≥ 0.34
+  (F0 ≥ 3.6 × π/2 ≈ 5.65 in the isotropic case). λ then steps from 0 to about
+  0.34 rather than rising smoothly; this is a property of eq. 8, not of the
+  threshold.
 
 ### Still open for Roberto
 
-- **Q2c – 2D F0.** My recommendation is Σ L²/A, without π/4 (§3.5). Do you
-  agree?
-- **Q2b – threshold measure and value.** Which measure, and what default?
-  - F0 ≥ 5.64;
-  - intersections per line N⟨A_ex⟩/A ≥ 3.6;
-  - connections per line C_L ≥ 3.6 from the map topology.
-
-  All three give λ = 0 for Faults_LiDAR. User-editable with a default?
-- **Q2d – where to test the threshold.** Test it on whole traces while the
-  tensors stay on segments?
-- **Q9 – slipped fractures.** Default `variance`, with `table1` as the
-  "as in B&B98" option (§3.5)? The port keeps the original `code` rule.
-- **C_L threshold source.** The ≈ 3.6 value for C_L needs checking in
-  Sanderson & Nixon (2015) before it is used.
+- **Q2b / Q2d:** confirm the recommendation above:
+  - N⟨A_ex⟩/A on whole traces, default N_c = 3.6, user-editable or off;
+  - C_L reported, with a warning when the two disagree by more than 3×.
