@@ -91,6 +91,8 @@ ACTIONS = [
 
     Action("slip", "geomech", "Slip tendency map", "_slip"),
     Action("dilation", "geomech", "Dilation tendency map", "_dilation"),
+    Action("slip_rose", "geomech", "Slip tendency rose", "_slip_rose"),
+    Action("dilation_rose", "geomech", "Dilation tendency rose", "_dilation_rose"),
 
     Action("perm_polar", "perm", "Permeability (polar)", "_perm_polar"),
     Action("fabric_polar", "perm", "Fabric tensor (polar)", "_fabric_polar"),
@@ -336,8 +338,10 @@ class Session:
         return self._cached("scan", (radius, n_circles), compute)
 
     def geomech(self, params):
-        s1 = _float(params, "sigma1", "Sigma 1")
-        s2 = _float(params, "sigma2", "Sigma 2")
+        # Geological convention: compressive stresses are positive and tensile
+        # stresses are not allowed, so both principal stresses must be > 0.
+        s1 = _float(params, "sigma1", "Sigma 1", positive=True)
+        s2 = _float(params, "sigma2", "Sigma 2", positive=True)
         theta = _float(params, "theta", "Sigma 1 azimuth")
         if s1 < s2:
             raise ParamError("Sigma 1 must be greater than or equal to sigma 2.")
@@ -349,7 +353,12 @@ class Session:
 
     def permeability(self, params):
         mode = _choice(params, "aperture_mode", ("constant", "power_law"))
-        conn = _float(params, "connectivity", "Connectivity", minimum=0.0)
+        # lambda in [0, 1]: K = (lambda/12)(tr(P) I - P) keeps the 1/12 of the
+        # cubic law separate; 0 = disconnected network, 1 = infinitely long,
+        # fully connected fractures (Oda 1986).
+        conn = _float(params, "connectivity", "Connectivity (lambda)", minimum=0.0)
+        if conn > 1.0:
+            raise ParamError("Connectivity (lambda): must be between 0 and 1.")
         kwargs = dict(connectivity=conn)
         if mode == "constant":
             kwargs["aperture"] = _float(params, "aperture", "Aperture", positive=True)
@@ -662,6 +671,32 @@ class Session:
         plot_dilation_tendency_map(self._require(), g, ax=ax)
         return Output(fig, self._geo_text(g), self._geo_values(g))
 
+    def _tendency_rose(self, params, kind):
+        from ..plotting.rose import plot_rose_coloured
+        g = self.geomech(params)
+        if kind == "slip":
+            values, label, name = g.slip_tendency_norm, "Normalised slip tendency", "Slip"
+            sym = "T_s"
+        else:
+            values, label, name = g.dilation_tendency, "Dilation tendency", "Dilation"
+            sym = "T_d"
+        fig, ax = self._fig(6.5, 7.2, polar=True)
+        plot_rose_coloured(
+            g.segment_angles, values, ax=ax,
+            n_bins=_int(params, "rose_bins", "Rose bins", minimum=2),
+            equal_area=_bool(params, "rose_equal_area"), cmap="viridis",
+            vmin=0.0, vmax=1.0, label=f"{label} (mean per petal)",
+            title=(f"{name} tendency (${sym}$) rose\n"
+                   f"$\\sigma_1$={g.sigma1:g}, $\\sigma_2$={g.sigma2:g}, "
+                   f"$\\theta$={g.theta:g}\u00b0"))
+        return Output(fig, self._geo_text(g), self._geo_values(g))
+
+    def _slip_rose(self, params):
+        return self._tendency_rose(params, "slip")
+
+    def _dilation_rose(self, params):
+        return self._tendency_rose(params, "dilation")
+
     # -------------------------------------------------------- permeability
     def _perm_text(self, p):
         ratio = f"{p.K_max / p.K_min:.2f}" if p.K_min > 0 else "inf"
@@ -708,9 +743,13 @@ class Session:
         np.savetxt(sl, self.segment_lengths(), fmt="%.6f")
         return f"Saved {tl}\nSaved {sl}"
 
-    def run_all(self, folder, params, tabs=None, progress=None):
-        """Every plot in the chosen tabs (default: all) saved as PNG in folder,
-        plus the text exports, as run_fracpaqpy.py does. Returns a log string."""
+    def run_all(self, folder, params, tabs=None, progress=None, fmt="png"):
+        """Every plot in the chosen tabs (default: all) saved in folder as
+        fmt (png, tiff or pdf), plus the text exports, as run_fracpaqpy.py
+        does. Returns a log string."""
+        fmt = fmt.lower().lstrip(".")
+        if fmt not in ("png", "tiff", "tif", "pdf"):
+            raise ParamError(f"Figure format: expected png, tiff or pdf, got {fmt!r}.")
         self._require()
         os.makedirs(folder, exist_ok=True)
         dpi = _int(params, "dpi", "DPI", minimum=50)
@@ -725,7 +764,7 @@ class Session:
                 log.append(f"{action.label}: skipped ({err})")
                 continue
             if out.figure is not None:
-                path = os.path.join(folder, f"{action.id}.png")
+                path = os.path.join(folder, f"{action.id}.{fmt}")
                 out.figure.savefig(path, dpi=dpi)
                 log.append(f"{action.label}: {path}")
             if out.text and action.id in ("summary", "graph_metrics"):

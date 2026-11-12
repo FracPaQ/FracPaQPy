@@ -117,11 +117,16 @@ Then start it with any of:
   - Left:   Browse... for a node file (.txt) or SVG file, set the scaling and
             the y-axis convention; "Statistics for selected file" lists the
             trace and segment numbers.
-  - Right:  pick an analysis group (Maps, Lengths, Angles, Fluid flow,
-            Network), set its parameters, then press a plot's "Plot" button,
-            or tick several plots and press Run.
+  - Right:  pick an analysis group (Maps, Lengths, Angles, Network,
+            Geomechanics, Fluid flow), set its parameters, then press a
+            plot's "Plot" button, or tick several plots and press Run.
+            Network includes intensity P21 and density P20; Geomechanics has
+            slip and dilation tendency maps and rose diagrams coloured on the
+            same scale as the maps.
   - Centre: each plot opens in its own tab with the matplotlib toolbar (zoom,
-            pan) and "Save figure..." (at the DPI set on the right).  Under
+            pan) and "Save figure..." (PNG, TIFF or PDF, at the DPI set on
+            the right).  Tick "Keep previous plots" to compare settings side
+            by side instead of replacing a plot's tab.  Under
             the plots, "Results" tabulates the key numbers (node counts,
             connectivity, MLE fit, P21/P20, permeability) and "Log" keeps the
             full text output.
