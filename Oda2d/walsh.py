@@ -17,7 +17,7 @@ def walsh(t0, l, stress, A, B):
     Returns:
     - t: Aperture after applying Walsh's closure law
 
-    Based on Brown & Bruhn, 1996
+    Based on Brown & Bruhn 1998 (JGR 103(B2), 2489-2500)
     """
 
     # Compute the normal stress

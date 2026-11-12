@@ -98,6 +98,37 @@ def _max_slip_tendency(sigma1: float, sigma2: float) -> float:
     return abs(R) / np.sqrt(1.0 - R2)
 
 
+def resolve_stress(
+    angles: np.ndarray,
+    sigma1: float,
+    sigma2: float,
+    theta: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Resolve a 2-D principal stress state onto fracture planes.
+
+    Parameters
+    ----------
+    angles : array_like
+        Fracture strike angles (degrees from North).
+    sigma1, sigma2 : float
+        Principal stresses (compressive positive).  Not validated here.
+    theta : float
+        Orientation of σ1 from North, in degrees.
+
+    Returns
+    -------
+    sn, tau, pole_deg : ndarray
+        Normal stress, signed shear stress and pole angle (relative to σ1,
+        degrees) for each plane.
+    """
+    angles = np.asarray(angles, dtype=float)
+    pole_deg = angles + 90.0 - theta
+    pole_rad = np.deg2rad(pole_deg)
+    sn = sigma1 * np.cos(pole_rad) ** 2 + sigma2 * np.sin(pole_rad) ** 2
+    tau = (sigma1 - sigma2) * np.sin(pole_rad) * np.cos(pole_rad)
+    return sn, tau, pole_deg
+
+
 def compute_geomechanics(
     network: FractureNetwork,
     sigma1: float,
@@ -140,13 +171,9 @@ def compute_geomechanics(
         for seg in trace.segments
     ])
 
-    # Pole angle: perpendicular to strike, rotated into stress frame
-    pole_deg = angles + 90.0 - theta
-    pole_rad = np.deg2rad(pole_deg)
-
-    # Normal and shear stress on each plane
-    sn = sigma1 * np.cos(pole_rad) ** 2 + sigma2 * np.sin(pole_rad) ** 2
-    tau = (sigma1 - sigma2) * np.sin(pole_rad) * np.cos(pole_rad)
+    # Normal and shear stress on each plane (pole perpendicular to strike,
+    # rotated into the stress frame)
+    sn, tau, pole_deg = resolve_stress(angles, sigma1, sigma2, theta)
 
     # Slip tendency
     ts_max = _max_slip_tendency(sigma1, sigma2)

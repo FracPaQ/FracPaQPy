@@ -11,7 +11,7 @@ def polvect(angle):
     It checks to see which quadrant the angle is located in and raises an error
     if angle is greater than 180deg.
 
-    Based on Brown and Bruhn, 1996
+    Based on Brown & Bruhn 1998 (JGR 103(B2), 2489-2500)
 
     Parameters:
     - angle: Angle of the fracture trace

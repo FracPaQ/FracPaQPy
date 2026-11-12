@@ -2,7 +2,7 @@ import numpy as np
 
 def dperm(KP, K1):
     """
-    Calculate permeability as a function of direction based on Brown & Bruhn 1996.
+    Calculate permeability as a function of direction based on Brown & Bruhn 1998 (JGR 103(B2), 2489-2500).
 
     Parameters:
     - KP: 2x2 matrix

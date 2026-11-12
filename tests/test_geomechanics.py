@@ -16,6 +16,7 @@ from fracpaqpy.analysis.geomechanics import (
     GeomechanicsResult,
     _max_slip_tendency,
     compute_geomechanics,
+    resolve_stress,
 )
 
 
@@ -205,3 +206,29 @@ class TestFaultsLiDAR:
         assert result.ts_max > 0
         assert result.slip_tendency.max() > 0
         assert 0 < result.slip_tendency_norm.max() <= 1.0
+
+
+class TestResolveStress:
+    def test_matches_tensor_rotation(self):
+        """sn = n.S.n and tau from the a S a^T rotation (2-D, x = N, y = E)."""
+        rng = np.random.default_rng(0)
+        strikes = rng.uniform(0, 180, 50)
+        s1, s2, theta = 30.0, 10.0, 40.0
+        sn, tau, _ = resolve_stress(strikes, s1, s2, theta)
+        t = np.deg2rad(theta)
+        R = np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
+        S = R @ np.diag([s1, s2]) @ R.T
+        for a, sn_i, tau_i in zip(strikes, sn, tau):
+            p = np.deg2rad(a + 90.0)
+            n = np.array([np.cos(p), np.sin(p)])
+            m = np.array([-np.sin(p), np.cos(p)])
+            assert sn_i == pytest.approx(n @ S @ n)
+            assert abs(tau_i) == pytest.approx(abs(m @ S @ n))
+
+    def test_same_as_compute_geomechanics(self):
+        net = _make_network([(0, 0, 10, 10), (0, 0, 10, 0), (0, 0, 3, 9)])
+        g = compute_geomechanics(net, sigma1=20, sigma2=5, theta=30)
+        sn, tau, pole = resolve_stress(g.segment_angles, 20, 5, 30)
+        np.testing.assert_array_equal(sn, g.normal_stress)
+        np.testing.assert_array_equal(tau, g.shear_stress)
+        np.testing.assert_array_equal(pole, g.pole_angles)

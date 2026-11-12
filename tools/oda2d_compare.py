@@ -13,7 +13,9 @@ It runs three things on the same inputs:
                     formulas of ``oda2d.m`` with the same fixes (one pole per
                     fracture, ``a S a^T`` stress rotation in ``slipopen``, no
                     crash when a fracture does not slip, strict slip test
-                    tau > mu sigma_n).
+                    tau > mu sigma_n, Gamma((alpha+1)/2) in the slip
+                    variance and Walsh a = t0/3, sigma_e = t0/6 as in
+                    Brown & Bruhn 1998, eq. 13 and Table 1).
 3. ``fracpaqpy`` -- ``fracpaqpy.analysis.permeability.compute_permeability``.
 
 Conventions used for the conversion
@@ -152,7 +154,13 @@ def polvect(theta):
 
 
 def lambfit(F0):
+    """lambfit.m coefficients (Oda2d convention, includes the 1/12)."""
     return min(0.0210 + 0.0017 * F0, 0.0833)
+
+
+def lambfit_paper(F0):
+    """Brown & Bruhn (1998) eq. 8 (Oda2d convention, includes the 1/12)."""
+    return min(0.0162 + 0.0021 * F0, 1.0 / 12.0)
 
 
 def slipopen(t0, diam, n, S, C, D, mu, F):
@@ -167,7 +175,7 @@ def slipopen(t0, diam, n, S, C, D, mu, F):
     if ss > mu * sn:
         from scipy.special import gamma
         slip = F * diam
-        denom = 2 ** (alpha - 1) * (gamma(alpha + 1) / 2) ** 2
+        denom = 2 ** (alpha - 1) * gamma((alpha + 1) / 2) ** 2
         m0 = -C * (np.pi * slip ** (alpha - 1) / np.cos(alpha * np.pi / 2)) / denom
         return t0 + 3 * np.sqrt(m0), m0
     return t0, None
@@ -210,16 +218,21 @@ def oda2d_reference(theta, diam, area=1.0, c0=(0.0, 0.001, 100.0),
         if slip is not None:
             t1, m0 = slipopen(t0[i], diam[i], n[i], S, *slip)
             if m0 is None:
-                wB = t0[i] / 3
+                wB = t0[i] / 6
             else:
                 wB = np.sqrt(m0)
                 nslip += 1
         else:
-            t1, wB = t0[i], t0[i] / 3
-        t[i] = walsh(t1, n[i], S, wB / 2, wB)
+            t1, wB = t0[i], t0[i] / 6
+        t[i] = walsh(t1, n[i], S, 2 * wB, wB)
 
     P = (n * (t ** 3 * diam / area)[:, None]).T @ n
-    lam_used = lambfit(F0) if lam is None else lam
+    if lam is None:
+        lam_used = lambfit(F0)
+    elif lam == "paper":
+        lam_used = lambfit_paper(F0)
+    else:
+        lam_used = lam
     KP = lam_used * (np.trace(P) * np.eye(2) - P) + Km
     out = _summary(c, KP, lam_used, F0=F0)
     out.update(mean_aperture=float(t.mean()), n_slip=nslip,
@@ -323,6 +336,8 @@ def cases():
                      oda2d_reference(th_l, segL, area=A, apertures=1e-3)))
         rows.append(("LiDAR", "Oda2d reference, segments, Oda2d defaults (tanh, lambfit)",
                      oda2d_reference(th_l, segL, area=A)))
+        rows.append(("LiDAR", "Oda2d reference, segments, t=1e-3, lambda eq. 8 (paper)",
+                     oda2d_reference(th_l, segL, area=A, apertures=1e-3, lam="paper")))
         ref_lf = oda2d_reference(th_l, segL, area=A, apertures=1e-3)
         rows.append(("LiDAR", f"FracPaQPy, lambda=12*lambfit = {ref_lf['lam_fpq']:.4f}",
                      run_fracpaqpy(net_l, connectivity=ref_lf["lam_fpq"])))
@@ -379,8 +394,23 @@ def port_vs_reference_stress():
     r = oda2d_reference(th, segL, area=A, apertures=1e-3, stress=(10, 2),
                         kmatrix=(1e-13, 1e-14), k_orient=30.0,
                         slip=(8.3e-6, 2.41, 0.6, 0.001))
-    keys = ("K_max", "K_min", "K_az", "F_max", "F_min", "lam_oda")
-    return {k: (p[k], r[k], abs(p[k] - r[k]) / max(abs(r[k]), 1e-300)) for k in keys}
+    keys = ("K_max", "K_min", "K_az", "F_max", "F_min", "lam_oda", "mean_aperture")
+    from fracpaqpy.analysis.geomechanics import resolve_stress
+    # the reference's slipopen rotation against the package helper
+    Sx = np.diag([10.0, 2.0])   # sigma1 along East = azimuth 90
+    sn_ref, tau_ref = [], []
+    for ni in polvect(th):
+        a = np.array([[ni[0], ni[1]], [-ni[1], ni[0]]])
+        x = a @ Sx @ a.T
+        sn_ref.append(x[0, 0])
+        tau_ref.append(abs(x[0, 1]))
+    sn, tau, _ = resolve_stress(strike, 10.0, 2.0, 90.0)
+    p["mean_aperture"] = float("nan")
+    out = {k: (p[k], r[k], abs(p[k] - r[k]) / max(abs(r[k]), 1e-300)) for k in keys[:-1]}
+    out["max |sn - resolve_stress|"] = (float(np.max(np.abs(np.array(sn_ref) - sn))), 0.0, 0.0)
+    out["max |tau - resolve_stress|"] = (float(np.max(np.abs(np.array(tau_ref) - np.abs(tau)))), 0.0, 0.0)
+    return out
+
 
 
 def _fmt(r):

@@ -16,7 +16,7 @@ def oda2d():
     # length. The matrix permeability is added to the fracture permeability tensor
     # to determine total permeability
 
-    # Based on Brown & Bruhn 1996
+    # Based on Brown & Bruhn 1998 (JGR 103(B2), 2489-2500)
     #
     # Input file: two whitespace-separated columns per fracture,
     #   theta  trace angle in degrees, counter-clockwise from +x (East), [0, 180]
@@ -197,15 +197,19 @@ def oda2d():
             t1, m0 = slipopen(t0[i], diam[i], l, S, C, D, mu, F)
             if m0 is None:
                 # no slip on this fracture
-                wB = t0[i]/3
+                wB = t0[i]/6
                 t1 = t0[i]
             else:
                 wB = np.sqrt(m0)
         else:
-            wB = t0[i]/3
+            wB = t0[i]/6
             t1 = t0[i]
 
-        wA = wB / 2
+        # Walsh parameters as in Brown & Bruhn (1998) Table 1: a = t0/3 and
+        # sigma_e = t0/6, i.e. a = 2 sigma_e (the original code had
+        # sigma_e = t0/3, a = sigma_e/2). After slip sigma_e = sqrt(m0)
+        # (original code; not stated in the paper).
+        wA = 2 * wB
         t[i] = walsh(t1, l, S, wA, wB)
 
     print(f"Mean Aperture is {np.mean(t) * 1e6} microns")

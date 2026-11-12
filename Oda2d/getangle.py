@@ -5,7 +5,7 @@ def getangle(n1, n2):
     Converts direction cosines in the x-y plane into angle degrees
     measured counterclockwise from the '+' x-axis.
 
-    Based on Brown & Bruhn 1996.
+    Based on Brown & Bruhn 1998 (JGR 103(B2), 2489-2500).
 
     Parameters:
     - n1, n2: direction cosines

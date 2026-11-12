@@ -21,7 +21,7 @@ def slipopen(t0, diam, l, stress, C, D, mu, F):
     - m0: additional variance of aperture heights created by slip,
       or None when the joint does not slip
 
-    Based on Brown & Bruhn, 1996
+    Based on Brown & Bruhn 1998 (JGR 103(B2), 2489-2500)
     """
 
     alpha = 7 - 2 * D
@@ -44,7 +44,9 @@ def slipopen(t0, diam, l, stress, C, D, mu, F):
     # Check for slip conditions (strict: no slip at zero stress)
     if ss > mu * sn:
         slip = F * diam
-        denom = 2 ** (alpha - 1) * (gamma(alpha + 1) / 2) ** 2
+        # Brown & Bruhn (1998) eq. 13: Gamma((alpha + 1) / 2) squared
+        # (the original code had (Gamma(alpha + 1) / 2) squared)
+        denom = 2 ** (alpha - 1) * gamma((alpha + 1) / 2) ** 2
         m0 = -C * (np.pi * slip ** (alpha - 1) * (1 / np.cos(alpha * np.pi / 2))) / denom
         t = t0 + 3 * np.sqrt(m0)
 
