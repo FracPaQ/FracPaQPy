@@ -1,0 +1,1122 @@
+"""
+qt_app.py -- the PySide6 (Qt) front end for FracPaQPy.
+
+The layout follows the original MATLAB FracPaQ window, so existing users find
+things where they expect them:
+
+  * left:    the Input panel (file + Browse, file type, scaling, y-axis
+             convention, Preview) and "Statistics for selected file";
+  * centre:  the title with the logo, then the plots, one tab per plot, each
+             with the matplotlib navigation toolbar; under the plots a
+             Results table (headline numbers) and a Log (full text output);
+  * right:   one button per analysis group (Maps, Lengths, Angles, Fluid flow,
+             Network), the settings and plots of the chosen group, the filename
+             tag for this run, the figure DPI, Run and Exit, and the wordmark.
+
+Each plot can be drawn at once with its "Plot" button, or ticked and drawn
+together with the others by Run, as in the MATLAB GUI.
+
+All the analysis lives in controller.py (shared with Dave Healy's tkinter
+front end, app.py); this file only builds widgets and passes values to it.
+Slow steps run on a one-thread QThreadPool, so they run one at a time (the
+Session cache is not thread-safe) while the window stays responsive.
+
+Run:  python -m fracpaqpy.gui     or     python run_gui.py
+"""
+from __future__ import annotations
+
+import csv
+import numbers
+import os
+import sys
+import traceback
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, Signal, QRegularExpression
+from PySide6.QtGui import (QAction, QDoubleValidator, QFont, QGuiApplication, QIcon, QKeySequence,
+                           QPixmap, QRegularExpressionValidator)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
+                               QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout,
+                               QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                               QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
+                               QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox,
+                               QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
+                               QTabWidget, QToolButton, QVBoxLayout, QWidget)
+
+# Only the canvas classes are used; matplotlib's pyplot backend is left alone
+# (the controller builds plain Figure objects, never pyplot figures).
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
+
+from .controller import ACTIONS_BY_ID, DEFAULTS, TABS, ParamError, Session
+# Import the analysis and plotting modules here, in the main thread, rather
+# than for the first time inside a worker thread.
+from .. import plotting  # noqa: F401
+from ..analysis import (geomechanics, intensity_density, network,  # noqa: F401
+                        permeability)
+from ..core import io  # noqa: F401
+from ..plotting import (connectivity, distributions, maps, node_map,  # noqa: F401
+                        permeability_plot, rose)
+
+APP_NAME = "FracPaQPy"
+VERSION = "0.1.0"
+RESOURCES = Path(__file__).resolve().parent / "resources"
+TAB_TITLES = dict(TABS)          # controller tab id -> readable name (results table)
+
+# Analysis groups (the buttons across the top right, as in MATLAB FracPaQ) and
+# the controller actions in each. "summary" is not here: it fills the
+# Statistics panel on loading.
+GROUPS = [
+    ("maps", "Maps", "Trace maps, intensity and density, slip and dilation tendency"),
+    ("lengths", "Lengths", "Length distributions and maximum-likelihood fits"),
+    ("angles", "Angles", "Strike histogram, rose diagram, strike vs length"),
+    ("flow", "Fluid flow", "Fabric tensor and permeability (Oda 1986)"),
+    ("network", "Network", "I/Y/X nodes, connectivity, primal and dual graphs"),
+]
+
+
+# --------------------------------------------------------------------- helpers
+def resource(name):
+    return str(RESOURCES / name)
+
+
+def app_icon():
+    """Window/Dock icon in several sizes, from the padded 1024 px PNG
+    (made by tools/make_gui_icon.py from the small original logo)."""
+    icon = QIcon()
+    src = QPixmap(resource("fracpaq_icon_1024.png"))
+    if src.isNull():
+        src = QPixmap(resource("fracpaq_icon.jpg"))
+    for size in (16, 32, 64, 128, 256, 512, 1024):
+        icon.addPixmap(src.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+    return icon
+
+
+def _scaled_pixmap(name, height, widget):
+    """A logo scaled smoothly to `height` logical pixels, sharp on Retina screens."""
+    pix = QPixmap(resource(name))
+    if pix.isNull():
+        return pix
+    ratio = widget.devicePixelRatioF() if widget is not None else 1.0
+    pix = pix.scaledToHeight(int(round(height * ratio)), Qt.SmoothTransformation)
+    pix.setDevicePixelRatio(ratio)
+    return pix
+
+
+def _fmt(value):
+    """Numbers for the tables: integers as they are, others to 4 significant figures."""
+    if value is None or isinstance(value, (bool, str)):
+        return str(value)
+    if isinstance(value, numbers.Integral):
+        return str(int(value))
+    try:
+        return f"{float(value):.4g}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+# ------------------------------------------------------------------ threading
+class _Signals(QObject):
+    done = Signal(object)
+    failed = Signal(object, str)
+    progress = Signal(int, int, str)
+
+
+class _Job(QRunnable):
+    """Runs fn(progress) on the thread pool and reports back through signals."""
+
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+        self.signals = _Signals()
+
+    def run(self):
+        try:
+            result = self.fn(self.signals.progress.emit)
+        except BaseException as err:          # noqa: BLE001 -- reported in the GUI
+            self.signals.failed.emit(err, traceback.format_exc())
+        else:
+            self.signals.done.emit(result)
+
+
+# ------------------------------------------------------------- plot tab widget
+class PlotTab(QWidget):
+    """One figure: canvas, matplotlib toolbar and a Save figure button."""
+
+    def __init__(self, action_id, figure, save_callback, parent=None):
+        super().__init__(parent)
+        self.action_id = action_id
+        self.figure = figure
+        self.canvas = FigureCanvasQTAgg(figure)
+        self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.toolbar = NavigationToolbar2QT(self.canvas, self)
+        self.toolbar.setIconSize(QSize(18, 18))
+        save = QPushButton("Save figure...")
+        save.setToolTip("Save this figure at the DPI set on the right (PNG, PDF, SVG, ...)")
+        save.clicked.connect(lambda: save_callback(self))
+        bar = QHBoxLayout()
+        bar.setContentsMargins(0, 0, 4, 0)
+        bar.addWidget(self.toolbar, 1)
+        bar.addWidget(save)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(0)
+        lay.addLayout(bar)
+        lay.addWidget(self.canvas, 1)
+
+
+# ----------------------------------------------------------------- main window
+class FracPaQWindow(QMainWindow):
+    def __init__(self, session=None):
+        super().__init__()
+        self.session = session or Session()
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(1)      # one step at a time: the cache is shared
+        self.busy = False
+        self._jobs = []                     # keep running jobs' signal objects alive
+        self.widgets = {}                   # parameter key -> widget
+        self.plot_buttons = {}              # action id -> "Plot" button
+        self.plot_checks = {}               # action id -> checkbox (for Run)
+        self.needs_data = []                # widgets enabled only with data loaded
+        self.plot_tabs = {}                 # action id -> PlotTab
+        self.result_rows = {}               # (analysis, quantity) -> table row
+        self.last_error = None              # (exception, traceback) for tests
+
+        self.setWindowTitle(f"{APP_NAME} - Fracture Pattern Quantification")
+        self.setWindowIcon(app_icon())
+        self.resize(1500, 940)
+        self.setMinimumSize(1180, 720)
+
+        self._build_menu()
+        central = QWidget()
+        grid = QHBoxLayout(central)
+        grid.setContentsMargins(8, 6, 8, 4)
+        grid.setSpacing(10)
+        grid.addWidget(self._build_left(), 0)
+        grid.addWidget(self._build_centre(), 1)
+        grid.addWidget(self._build_right(), 0)
+        self.setCentralWidget(central)
+        self._build_status()
+        self._update_enabled()
+        self.set_status("Ready.")
+
+    # ================================================================= layout
+    def _build_menu(self):
+        mb = self.menuBar()
+        m = mb.addMenu("&File")
+        self.act_open = QAction("&Open node or SVG file...", self, shortcut=QKeySequence.Open,
+                                triggered=self.browse)
+        m.addAction(self.act_open)
+        m.addAction(QAction("Convert SVG to node file...", self, triggered=self.convert_svg))
+        m.addSeparator()
+        self.act_save_fig = QAction("&Save current figure...", self, shortcut=QKeySequence.Save,
+                                    triggered=lambda: self.save_figure())
+        self.act_save_open = QAction("Save open plots to folder...", self,
+                                     triggered=self.save_open_plots)
+        self.act_run_all = QAction("Run every plot and save to folder...", self,
+                                   triggered=self.run_all)
+        self.act_lengths = QAction("Save trace and segment lengths...", self,
+                                   triggered=self.save_lengths)
+        for a in (self.act_save_fig, self.act_save_open, self.act_run_all, self.act_lengths):
+            m.addAction(a)
+            self.needs_data.append(a)
+        m.addAction(QAction("Save results table (CSV)...", self, triggered=self.save_results))
+        m.addAction(QAction("Save log...", self, triggered=self.save_log))
+        m.addSeparator()
+        m.addAction(QAction("E&xit", self, shortcut=QKeySequence.Quit, triggered=self.close))
+        h = mb.addMenu("&Help")
+        h.addAction(QAction(f"About {APP_NAME}", self, triggered=self.about))
+
+    # ---------------------------------------------------------------- left
+    def _build_left(self):
+        w = QWidget()
+        w.setFixedWidth(300)
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+
+        box = QGroupBox("Input")
+        form = QGridLayout(box)
+        form.addWidget(QLabel("Filename"), 0, 0)
+        self.path_edit = QLineEdit()
+        self.path_edit.setReadOnly(True)
+        self.path_edit.setPlaceholderText("[no file selected]")
+        form.addWidget(self.path_edit, 0, 1, 1, 2)
+
+        types = QGroupBox("Input file type")
+        tl = QVBoxLayout(types)
+        self.type_node = QRadioButton("Node file (.txt)")
+        self.type_svg = QRadioButton("SVG file (.svg)")
+        self.type_node.setChecked(True)
+        tl.addWidget(self.type_node)
+        tl.addWidget(self.type_svg)
+        form.addWidget(types, 1, 0, 1, 2)
+        self.browse_btn = QPushButton("Browse...")
+        self.browse_btn.setMinimumHeight(56)
+        self.browse_btn.clicked.connect(self.browse)
+        form.addWidget(self.browse_btn, 1, 2)
+
+        form.addWidget(QLabel("Scaling\n(units per pixel)"), 2, 0, 1, 2)
+        scale = QLineEdit(DEFAULTS["scale"])
+        v = QDoubleValidator(0.0, 1e12, 12, scale)
+        v.setNotation(QDoubleValidator.ScientificNotation)
+        scale.setValidator(v)
+        scale.setToolTip("Multiplies every coordinate on loading (e.g. metres per pixel).\n"
+                         "Changing it reloads the file.")
+        scale.editingFinished.connect(self._reload_if_changed)
+        self.widgets["scale"] = scale
+        form.addWidget(scale, 2, 2)
+
+        north = QCheckBox("Y axis points north\n(geographic coordinates)")
+        north.setToolTip("Unticked: image/SVG coordinates, y increasing downwards "
+                         "(the y axis of maps is flipped).\nTicked: map coordinates, "
+                         "y increasing northwards. Changing it reloads the file.")
+        north.setChecked(DEFAULTS["y_is_north"])
+        north.toggled.connect(lambda _: self._reload_if_changed())
+        self.widgets["y_is_north"] = north
+        form.addWidget(north, 3, 0, 1, 2)
+        self.preview_btn = QPushButton("Preview")
+        self.preview_btn.setMinimumHeight(44)
+        self.preview_btn.setToolTip("Show the trace map")
+        self.preview_btn.clicked.connect(lambda: self.run_actions(["trace_map"]))
+        self.needs_data.append(self.preview_btn)
+        form.addWidget(self.preview_btn, 3, 2)
+        form.setColumnStretch(1, 1)
+        lay.addWidget(box)
+
+        stats = QGroupBox("Statistics for selected file")
+        sl = QVBoxLayout(stats)
+        self.stats_table = QTableWidget(0, 2)
+        self.stats_table.horizontalHeader().setVisible(False)
+        self.stats_table.verticalHeader().setVisible(False)
+        self.stats_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.stats_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.stats_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.stats_table.setSelectionMode(QAbstractItemView.NoSelection)
+        self.stats_table.setShowGrid(False)
+        self.stats_table.setAlternatingRowColors(True)
+        self.stats_table.setFrameShape(QFrame.NoFrame)
+        self.stats_empty = QLabel("No file loaded.")
+        self.stats_empty.setStyleSheet("color: gray;")
+        sl.addWidget(self.stats_empty)
+        sl.addWidget(self.stats_table, 1)
+        self.stats_table.hide()
+        lay.addWidget(stats, 1)
+        return w
+
+    # -------------------------------------------------------------- centre
+    def _build_centre(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        header = QHBoxLayout()
+        header.addStretch(1)
+        title = QLabel("Fracture Pattern Quantification")
+        f = QFont(title.font())
+        f.setPointSize(26)
+        f.setBold(True)
+        title.setFont(f)
+        header.addWidget(title)
+        header.addSpacing(14)
+        self.header_icon = QLabel()
+        self.header_icon.setPixmap(_scaled_pixmap("fracpaq_icon.jpg", 48, self))
+        header.addWidget(self.header_icon)
+        header.addStretch(1)
+        lay.addLayout(header)
+
+        split = QSplitter(Qt.Vertical)
+        self.plot_stack = QStackedWidget()
+        self.plot_stack.addWidget(self._placeholder())
+        self.plots = QTabWidget()
+        self.plots.setTabsClosable(True)
+        self.plots.setMovable(True)
+        self.plots.setDocumentMode(True)
+        self.plots.tabCloseRequested.connect(self._close_plot)
+        self.plot_stack.addWidget(self.plots)
+        split.addWidget(self.plot_stack)
+
+        self.bottom = QTabWidget()
+        self.bottom.setDocumentMode(True)
+        res = QWidget()
+        rl = QVBoxLayout(res)
+        rl.setContentsMargins(0, 2, 0, 0)
+        self.results = QTableWidget(0, 3)
+        self.results.setHorizontalHeaderLabels(["Analysis", "Quantity", "Value"])
+        hh = self.results.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(2, QHeaderView.Stretch)
+        self.results.verticalHeader().setVisible(False)
+        self.results.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.results.setAlternatingRowColors(True)
+        self.results.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.results.verticalHeader().setDefaultSectionSize(
+            self.results.fontMetrics().height() + 6)
+        rl.addWidget(self.results)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        mono = QFont("Menlo" if sys.platform == "darwin" else "Monospace")
+        mono.setStyleHint(QFont.Monospace)
+        mono.setPointSize(11)
+        self.log.setFont(mono)
+        self.bottom.addTab(res, "Results")
+        self.bottom.addTab(self.log, "Log")
+        corner = QWidget()
+        cl = QHBoxLayout(corner)
+        cl.setContentsMargins(0, 0, 0, 0)
+        clear = QToolButton(text="Clear")
+        clear.setToolTip("Clear the results table and the log")
+        clear.clicked.connect(self.clear_results)
+        cl.addWidget(clear)
+        self.bottom.setCornerWidget(corner)
+        split.addWidget(self.bottom)
+        split.setStretchFactor(0, 4)
+        split.setStretchFactor(1, 1)
+        split.setSizes([640, 190])
+        lay.addWidget(split, 1)
+        return w
+
+    def _placeholder(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.addStretch(2)
+        logo = QLabel()
+        logo.setPixmap(_scaled_pixmap("fracpaq_wordmark.jpg", 84, self))
+        logo.setAlignment(Qt.AlignCenter)
+        lay.addWidget(logo)
+        hint = QLabel("Choose a node file (.txt) or an SVG file with Browse... to begin.\n"
+                      "Plots open here as tabs.")
+        hint.setAlignment(Qt.AlignCenter)
+        hint.setStyleSheet("color: gray; font-size: 14px;")
+        lay.addSpacing(16)
+        lay.addWidget(hint)
+        lay.addStretch(3)
+        w.setStyleSheet("background: white;")
+        return w
+
+    # --------------------------------------------------------------- right
+    def _build_right(self):
+        w = QWidget()
+        w.setFixedWidth(400)
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+
+        buttons = QGridLayout()
+        buttons.setSpacing(4)
+        self.group_buttons = QButtonGroup(self)
+        self.group_buttons.setExclusive(True)
+        self.pages = QStackedWidget()
+        builders = {"maps": self._page_maps, "lengths": self._page_lengths,
+                    "angles": self._page_angles, "flow": self._page_flow,
+                    "network": self._page_network}
+        for i, (gid, label, tip) in enumerate(GROUPS):
+            b = QPushButton(label)
+            b.setCheckable(True)
+            b.setMinimumHeight(40)
+            b.setToolTip(tip)
+            self.group_buttons.addButton(b, i)
+            buttons.addWidget(b, 0, i)
+            page = QWidget()
+            pl = QVBoxLayout(page)
+            pl.setContentsMargins(2, 2, 6, 2)
+            heading = QLabel(f"<b>{label}</b>: {tip}")
+            heading.setWordWrap(True)
+            pl.addWidget(heading)
+            sel = QHBoxLayout()
+            for text, state in (("Tick all", True), ("Untick all", False)):
+                t = QToolButton(text=text)
+                t.clicked.connect(lambda _=False, g=gid, s=state: self._tick_group(g, s))
+                sel.addWidget(t)
+            sel.addStretch(1)
+            pl.addLayout(sel)
+            builders[gid](pl, gid)
+            pl.addStretch(1)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.NoFrame)
+            scroll.setWidget(page)
+            self.pages.addWidget(scroll)
+        self.group_buttons.idClicked.connect(self.pages.setCurrentIndex)
+        self.group_buttons.button(0).setChecked(True)
+        lay.addLayout(buttons)
+        lay.addWidget(self.pages, 1)
+
+        bottom = QFormLayout()
+        self.tag_edit = QLineEdit("Run1")
+        self.tag_edit.setValidator(QRegularExpressionValidator(
+            QRegularExpression(r"[A-Za-z0-9_.\-]+"), self.tag_edit))
+        self.tag_edit.setToolTip("Saved figures and exports for this run go in a "
+                                 "folder of this name (and use it in file names).")
+        bottom.addRow("Filename tag for this run", self.tag_edit)
+        dpi = QSpinBox()
+        dpi.setRange(50, 1200)
+        dpi.setSingleStep(50)
+        dpi.setValue(int(DEFAULTS["dpi"]))
+        dpi.setSuffix(" dpi")
+        self.widgets["dpi"] = dpi
+        bottom.addRow("Resolution of saved figures", dpi)
+        lay.addLayout(bottom)
+
+        ver = QLabel(f"{APP_NAME} {VERSION}, after FracPaQ 2.8 (Healy & Rizzo 2021)")
+        ver.setTextFormat(Qt.PlainText)
+        ver.setStyleSheet("color: gray;")
+        lay.addWidget(ver)
+
+        run_row = QHBoxLayout()
+        self.run_btn = QPushButton("Run")
+        self.run_btn.setMinimumHeight(48)
+        self.run_btn.setToolTip("Draw every ticked plot, in every group")
+        self.run_btn.clicked.connect(self.run_ticked)
+        self.needs_data.append(self.run_btn)
+        exit_btn = QPushButton("Exit")
+        exit_btn.setMinimumHeight(48)
+        exit_btn.clicked.connect(self.close)
+        run_row.addWidget(self.run_btn, 1)
+        run_row.addWidget(exit_btn, 1)
+        lay.addLayout(run_row)
+
+        mark = QLabel()
+        mark.setPixmap(_scaled_pixmap("fracpaq_wordmark.jpg", 62, self))
+        mark.setAlignment(Qt.AlignRight | Qt.AlignBottom)
+        lay.addWidget(mark)
+        return w
+
+    # ---------------------------------------------------- parameter widgets
+    def _box(self, layout, title, note=None):
+        box = QGroupBox(title)
+        form = QFormLayout(box)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        if note:
+            n = QLabel(note)
+            n.setWordWrap(True)
+            n.setStyleSheet("color: gray;")
+            form.addRow(n)
+        layout.addWidget(box)
+        return form
+
+    def _spin(self, key, lo, hi, step=1, auto=False, suffix=""):
+        s = QSpinBox()
+        s.setRange(lo, hi)
+        s.setSingleStep(step)
+        if auto:
+            s.setSpecialValueText("automatic")
+        default = DEFAULTS[key]
+        s.setValue(int(default) if str(default).strip() else lo)
+        if suffix:
+            s.setSuffix(suffix)
+        self.widgets[key] = s
+        return s
+
+    def _dspin(self, key, lo, hi, decimals=3, step=1.0, auto=False, suffix=""):
+        s = QDoubleSpinBox()
+        s.setRange(lo, hi)
+        s.setDecimals(decimals)
+        s.setSingleStep(step)
+        if auto:
+            s.setSpecialValueText("automatic")
+        default = DEFAULTS[key]
+        s.setValue(float(default) if str(default).strip() else lo)
+        if suffix:
+            s.setSuffix(suffix)
+        self.widgets[key] = s
+        return s
+
+    def _number(self, key, tip=None, positive=True):
+        e = QLineEdit(str(DEFAULTS[key]))
+        v = QDoubleValidator(0.0 if positive else -1e12, 1e12, 15, e)
+        v.setNotation(QDoubleValidator.ScientificNotation)
+        e.setValidator(v)
+        if tip:
+            e.setToolTip(tip)
+        self.widgets[key] = e
+        return e
+
+    def _check(self, key, text):
+        c = QCheckBox(text)
+        c.setChecked(bool(DEFAULTS[key]))
+        self.widgets[key] = c
+        return c
+
+    def _radios(self, key, options):
+        """options: [(value, text)]; stores a dict value->button under key."""
+        row = QWidget()
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        group = QButtonGroup(row)
+        buttons = {}
+        for value, text in options:
+            r = QRadioButton(text)
+            r.setChecked(value == DEFAULTS[key])
+            group.addButton(r)
+            rl.addWidget(r)
+            buttons[value] = r
+        rl.addStretch(1)
+        self.widgets[key] = buttons
+        return row
+
+    def _plots(self, form, gid, action_ids):
+        for aid in action_ids:
+            action = ACTIONS_BY_ID[aid]
+            row = QWidget()
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(0, 0, 0, 0)
+            check = QCheckBox(action.label + ("  (slow)" if action.slow else ""))
+            check.setProperty("group", gid)
+            btn = QToolButton(text="Plot" if aid != "graph_metrics" else "Compute")
+            btn.setToolTip(f"{action.label}: draw now")
+            btn.clicked.connect(lambda _=False, a=aid: self.run_actions([a]))
+            rl.addWidget(check, 1)
+            rl.addWidget(btn)
+            self.plot_checks[aid] = check
+            self.plot_buttons[aid] = btn
+            self.needs_data.append(btn)
+            form.addRow(row)
+
+    def _extra(self, form, text, slot, tip=None):
+        b = QPushButton(text)
+        b.clicked.connect(slot)
+        if tip:
+            b.setToolTip(tip)
+        self.needs_data.append(b)
+        form.addRow(b)
+        return b
+
+    # ----------------------------------------------------------- the pages
+    def _page_maps(self, pl, gid):
+        f = self._box(pl, "Trace maps", "Segments coloured by the length of their trace, "
+                                        "their own length, or their strike.")
+        self._plots(f, gid, ["trace_map", "trace_length_map", "segment_length_map",
+                             "segment_angle_map"])
+        f = self._box(pl, "Intensity P21 and density P20",
+                      "Scan circles (Mauldon et al. 2001). Automatic radius = median "
+                      "trace chord length.")
+        f.addRow("Circle radius", self._dspin("radius", 0.0, 1e9, 4, 1.0, auto=True))
+        f.addRow("Circles per axis", self._spin("n_circles", 0, 500, auto=True))
+        self._plots(f, gid, ["p21", "p20", "scan_circles"])
+        self._extra(f, "Save P21 and P20 grids...", self.save_intensity)
+        f = self._box(pl, "Slip and dilation tendency", "Morris et al. (1996).")
+        f.addRow("Sigma 1 (max.)", self._dspin("sigma1", 0.0, 1e9, 2, 10.0))
+        f.addRow("Sigma 2 (min.)", self._dspin("sigma2", 0.0, 1e9, 2, 10.0))
+        f.addRow("Sigma 1 azimuth", self._dspin("theta", 0.0, 360.0, 1, 5.0,
+                                                suffix=" deg from N"))
+        self._plots(f, gid, ["slip", "dilation"])
+
+    def _page_lengths(self, pl, gid):
+        f = self._box(pl, "Histograms")
+        f.addRow("Length bins", self._spin("hist_bins", 1, 1000))
+        self._plots(f, gid, ["trace_length_hist", "segment_length_hist"])
+        f.addRow("Log-log uses", self._radios("loglog_data", [("trace", "trace lengths"),
+                                                              ("segment", "segment lengths")]))
+        self._plots(f, gid, ["loglog"])
+        self._extra(f, "Save trace and segment lengths...", self.save_lengths)
+        f = self._box(pl, "Maximum-likelihood fits",
+                      "Power law fitted with the 'powerlaw' package (Alstott et al. 2014), "
+                      "compared with the distributions ticked below.")
+        f.addRow("Fit", self._radios("mle_data", [("trace", "trace lengths"),
+                                                  ("segment", "segment lengths")]))
+        f.addRow(self._check("mle_lognormal", "lognormal"))
+        f.addRow(self._check("mle_exponential", "exponential"))
+        f.addRow(self._check("mle_truncated_power_law", "truncated power law"))
+        self._plots(f, gid, ["mle_ccdf", "mle_pdf", "mle_xmin"])
+        self._extra(f, "Save fit report...", self.save_fit_report)
+
+    def _page_angles(self, pl, gid):
+        f = self._box(pl, "Strike", "Geological strike from north, 0-180 degrees.")
+        f.addRow("Histogram bins", self._spin("angle_bins", 1, 360))
+        f.addRow("Rose bins", self._spin("rose_bins", 2, 360))
+        f.addRow(self._check("rose_equal_area", "Equal-area rose diagram"))
+        self._plots(f, gid, ["angle_hist", "rose", "crossplot"])
+
+    def _page_flow(self, pl, gid):
+        f = self._box(pl, "Aperture", "Oda (1986) crack tensor with parallel-plate flow.")
+        modes = self._radios("aperture_mode", [("constant", "constant"),
+                                               ("power_law", "scaled with length")])
+        f.addRow("Mode", modes)
+        f.addRow("Aperture", self._number("aperture", "Constant aperture, map units"))
+        f.addRow("Factor", self._number("aperture_factor",
+                                        "aperture = factor x length ^ exponent"))
+        f.addRow("Exponent", self._number("aperture_exponent",
+                                          "aperture = factor x length ^ exponent",
+                                          positive=False))
+        f.addRow("Connectivity (lambda)", self._dspin("connectivity", 0.0, 1e6, 3, 0.1))
+        buttons = self.widgets["aperture_mode"]
+
+        def sync():
+            const = buttons["constant"].isChecked()
+            self.widgets["aperture"].setEnabled(const)
+            self.widgets["aperture_factor"].setEnabled(not const)
+            self.widgets["aperture_exponent"].setEnabled(not const)
+        for b in buttons.values():
+            b.toggled.connect(sync)
+        sync()
+        f = self._box(pl, "Plots")
+        self._plots(f, gid, ["perm_polar", "fabric_polar", "perm_summary"])
+
+    def _page_network(self, pl, gid):
+        f = self._box(pl, "Nodes and connectivity",
+                      "Trace ends closer than the snap radius to another trace count as "
+                      "Y-nodes.")
+        f.addRow("Snap radius", self._dspin("snap_radius", 0.0, 1e9, 3, 0.5,
+                                            suffix=" map units"))
+        f.addRow(self._check("censored", "Censor I-nodes on the map boundary"))
+        self._plots(f, gid, ["node_map", "ternary"])
+        f = self._box(pl, "Graphs", "Primal graph: nodes are intersections and ends. Dual "
+                                    "graph: nodes are traces (Andresen et al. 2013).")
+        self._plots(f, gid, ["primal_graph", "dual_map", "dual_abstract"])
+        f.addRow(self._check("small_world", "Small-world comparison in metrics (slow)"))
+        self._plots(f, gid, ["graph_metrics"])
+        self._extra(f, "Save graph metrics file...", self.save_metrics,
+                    "Includes 100 random rewirings: can take minutes for large maps.")
+
+    # -------------------------------------------------------------- status
+    def _build_status(self):
+        sb = self.statusBar()
+        self.status_label = QLabel()
+        sb.addWidget(self.status_label, 1)
+        self.progress = QProgressBar()
+        self.progress.setMaximumWidth(220)
+        self.progress.setTextVisible(False)
+        self.progress.hide()
+        sb.addPermanentWidget(self.progress)
+
+    def set_status(self, text):
+        self.status_label.setText(text)
+
+    # ============================================================= behaviour
+    def params(self):
+        out = {}
+        for key, w in self.widgets.items():
+            if isinstance(w, dict):                  # radio buttons
+                out[key] = next((v for v, b in w.items() if b.isChecked()), DEFAULTS[key])
+            elif isinstance(w, QCheckBox):
+                out[key] = w.isChecked()
+            elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
+                v = w.value()
+                out[key] = "" if (w.specialValueText() and v == w.minimum()) else v
+            else:
+                out[key] = w.text()
+        return out
+
+    def _update_enabled(self):
+        ok = self.session.loaded and not self.busy
+        for w in self.needs_data:
+            w.setEnabled(ok)
+        self.browse_btn.setEnabled(not self.busy)
+        self.act_open.setEnabled(not self.busy)
+        if ok:
+            self.act_save_fig.setEnabled(self.plots.count() > 0)
+            self.act_save_open.setEnabled(self.plots.count() > 0)
+
+    def _tick_group(self, gid, state):
+        for c in self.plot_checks.values():
+            if c.property("group") == gid:
+                c.setChecked(state)
+
+    # ------------------------------------------------------- job plumbing
+    def _start(self, label, fn, on_done, background=True):
+        """Run fn(progress) and pass its result to on_done, in the background if asked.
+        ParamError -> message box; anything else -> traceback in the log."""
+        if self.busy:
+            return
+        self.busy = True
+        self._update_enabled()
+        self.set_status(f"{label}...")
+        self.progress.setRange(0, 0)
+        self.progress.show()
+        QApplication.setOverrideCursor(Qt.BusyCursor)
+
+        def finish():
+            self.busy = False
+            QApplication.restoreOverrideCursor()
+            self.progress.hide()
+            self._update_enabled()
+
+        def ok(result):
+            finish()
+            try:
+                on_done(result)
+            except Exception as err:            # noqa: BLE001 -- shown, not fatal
+                failed(err, traceback.format_exc())
+                return
+            if self.status_label.text().endswith("..."):
+                self.set_status("Ready.")
+
+        def failed(err, tb):
+            finish()
+            self.last_error = (err, tb)
+            if isinstance(err, ParamError):
+                self.set_status(f"{label}: {err}")
+                QMessageBox.warning(self, APP_NAME, str(err))
+            else:
+                self.write_log(f"ERROR in {label}: {err}\n{tb}", header=None)
+                self.bottom.setCurrentWidget(self.log)
+                self.set_status(f"{label} failed: {err} (details in the Log)")
+
+        def progress(i, n, text):
+            self.progress.setRange(0, n)
+            self.progress.setValue(i)
+            self.set_status(f"{label}: {text} ({i + 1}/{n})")
+
+        if not background:
+            try:
+                result = fn(lambda *a: None)
+            except BaseException as err:        # noqa: BLE001
+                failed(err, traceback.format_exc())
+            else:
+                ok(result)
+            return
+        job = _Job(fn)
+        self._jobs.append(job.signals)
+        job.signals.done.connect(ok)
+        job.signals.failed.connect(failed)
+        job.signals.progress.connect(progress)
+        job.signals.done.connect(lambda *_: self._jobs.remove(job.signals))
+        job.signals.failed.connect(lambda *_: self._jobs.remove(job.signals))
+        self.pool.start(job)
+
+    def wait_idle(self, timeout_ms=600_000):
+        """Block until background work is finished and its results are shown (tests)."""
+        self.pool.waitForDone(timeout_ms)
+        for _ in range(5):
+            QApplication.processEvents()
+
+    # ---------------------------------------------------------- loading
+    def browse(self):
+        if self.busy:
+            return
+        start = os.path.dirname(self.session.path or "") or os.getcwd()
+        if self.type_svg.isChecked():
+            filters = "SVG files (*.svg);;Node files (*.txt);;All files (*)"
+        else:
+            filters = "Node files (*.txt);;SVG files (*.svg);;All files (*)"
+        path, _ = QFileDialog.getOpenFileName(self, "Open fracture trace file", start, filters)
+        if path:
+            self.load(path)
+
+    def _reload_if_changed(self):
+        if not self.session.loaded or self.busy:
+            return
+        p = self.params()
+        key = (str(p["scale"]).strip(), bool(p["y_is_north"]))
+        if key != getattr(self, "_loaded_with", key):
+            self.write_log("Coordinates changed: reloading the file. Plots already open "
+                           "were drawn with the previous settings.", header=None)
+            self.load(self.session.path)
+
+    def load(self, path):
+        (self.type_svg if path.lower().endswith(".svg") else self.type_node).setChecked(True)
+        params = self.params()
+
+        def work(progress):
+            summary = self.session.load(path, params)
+            return summary, self.session.summary_values()
+
+        def done(result):
+            summary, values = result
+            self._loaded_with = (str(params["scale"]).strip(), bool(params["y_is_north"]))
+            self.path_edit.setText(os.path.basename(path))
+            self.path_edit.setToolTip(path)
+            self._show_stats(values)
+            self.write_log(summary, header=f"Loaded {os.path.basename(path)}")
+            self.set_status(f"Loaded {os.path.basename(path)}: "
+                            f"{values['Traces']} traces, {values['Segments']} segments.")
+            self._update_enabled()
+            self.run_actions(["trace_map"])
+
+        self._start("Loading", work, done)
+
+    def _show_stats(self, values):
+        t = self.stats_table
+        t.setRowCount(0)
+        for name, v in values.items():
+            r = t.rowCount()
+            t.insertRow(r)
+            t.setItem(r, 0, QTableWidgetItem(name))
+            item = QTableWidgetItem(_fmt(v))
+            item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            item.setData(Qt.UserRole, v)
+            t.setItem(r, 1, item)
+        t.verticalHeader().setDefaultSectionSize(t.fontMetrics().height() + 4)
+        self.stats_empty.hide()
+        t.show()
+
+    # ---------------------------------------------------------- plotting
+    def run_ticked(self):
+        ids = [aid for aid, c in self.plot_checks.items() if c.isChecked()]
+        if not ids:
+            QMessageBox.information(self, APP_NAME, "Tick the plots to draw first (in any "
+                                    "group), or use a plot's own Plot button.")
+            return
+        self.run_actions(ids)
+
+    def run_actions(self, action_ids):
+        """Run controller actions in order; slow ones (or several) in the background."""
+        if not self.session.loaded or self.busy:
+            return
+        params = self.params()
+        background = len(action_ids) > 1 or any(ACTIONS_BY_ID[a].slow for a in action_ids)
+
+        def work(progress):
+            results = []
+            for i, aid in enumerate(action_ids):
+                progress(i, len(action_ids), ACTIONS_BY_ID[aid].label)
+                try:
+                    results.append((aid, self.session.run(aid, params), None))
+                except ParamError as err:
+                    results.append((aid, None, err))
+                    break                       # same bad value would stop the rest too
+            return results
+
+        label = ACTIONS_BY_ID[action_ids[0]].label if len(action_ids) == 1 else \
+            f"Running {len(action_ids)} plots"
+        self._start(label, work, self._show_outputs, background)
+
+    def _show_outputs(self, results):
+        last_tab = None
+        for aid, out, err in results:
+            action = ACTIONS_BY_ID[aid]
+            if err is not None:
+                self.set_status(f"{action.label}: {err}")
+                QMessageBox.warning(self, APP_NAME, f"{action.label}\n\n{err}")
+                continue
+            if out.text:
+                self.write_log(out.text, header=action.label)
+            if out.values and action.tab != "data":     # data summary: Statistics panel
+                self.add_results(TAB_TITLES.get(action.tab, action.tab), out.values)
+            if out.figure is not None:
+                last_tab = self.show_figure(aid, out.figure)
+            elif out.values:
+                self.bottom.setCurrentIndex(0)
+        if last_tab is not None:
+            self.plots.setCurrentWidget(last_tab)
+        done = [ACTIONS_BY_ID[a].label for a, o, e in results if e is None]
+        if done:
+            self.set_status("Done: " + ", ".join(done) + ".")
+
+    def show_figure(self, aid, figure):
+        old = self.plot_tabs.pop(aid, None)
+        tab = PlotTab(aid, figure, self.save_figure)
+        label = ACTIONS_BY_ID[aid].label
+        if old is not None:
+            index = self.plots.indexOf(old)
+            self.plots.removeTab(index)
+            old.deleteLater()
+            self.plots.insertTab(index, tab, label)
+        else:
+            self.plots.addTab(tab, label)
+        self.plots.setTabToolTip(self.plots.indexOf(tab), label)
+        self.plot_tabs[aid] = tab
+        self.plot_stack.setCurrentIndex(1)
+        self._update_enabled()
+        return tab
+
+    def _close_plot(self, index):
+        tab = self.plots.widget(index)
+        self.plots.removeTab(index)
+        if isinstance(tab, PlotTab):
+            self.plot_tabs.pop(tab.action_id, None)
+            tab.deleteLater()
+        if self.plots.count() == 0:
+            self.plot_stack.setCurrentIndex(0)
+        self._update_enabled()
+
+    # ------------------------------------------------------- results/log
+    def write_log(self, text, header=""):
+        if header:
+            self.log.appendPlainText(f"--- {header} ---")
+        self.log.appendPlainText(text.rstrip() + "\n")
+
+    def add_results(self, analysis, values):
+        t = self.results
+        for name, v in values.items():
+            key = (analysis, name)
+            row = self.result_rows.get(key)
+            if row is None:
+                row = t.rowCount()
+                t.insertRow(row)
+                self.result_rows[key] = row
+                t.setItem(row, 0, QTableWidgetItem(analysis))
+                t.setItem(row, 1, QTableWidgetItem(name))
+            item = QTableWidgetItem(_fmt(v))
+            item.setData(Qt.UserRole, v)
+            item.setToolTip(repr(v))
+            t.setItem(row, 2, item)
+        if values:
+            t.scrollToItem(t.item(row, 0))
+
+    def result(self, analysis, name):
+        """The raw value shown in the results table (None if absent)."""
+        row = self.result_rows.get((analysis, name))
+        return None if row is None else self.results.item(row, 2).data(Qt.UserRole)
+
+    def clear_results(self):
+        self.results.setRowCount(0)
+        self.result_rows.clear()
+        self.log.clear()
+
+    def save_results(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Save results table",
+                                              f"{self.tag()}_results.csv", "CSV (*.csv)")
+        if not path:
+            return
+        with open(path, "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["analysis", "quantity", "value"])
+            for r in range(self.results.rowCount()):
+                w.writerow([self.results.item(r, 0).text(), self.results.item(r, 1).text(),
+                            self.results.item(r, 2).data(Qt.UserRole)])
+        self.set_status(f"Results saved: {path}")
+
+    def save_log(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Save log", f"{self.tag()}_log.txt",
+                                              "Text (*.txt)")
+        if path:
+            Path(path).write_text(self.log.toPlainText())
+            self.set_status(f"Log saved: {path}")
+
+    # ---------------------------------------------------------- saving
+    def tag(self):
+        return self.tag_edit.text().strip() or "Run1"
+
+    def dpi(self):
+        return self.widgets["dpi"].value()
+
+    def _ask_folder(self, title):
+        folder = QFileDialog.getExistingDirectory(self, title, os.getcwd())
+        return folder or None
+
+    def save_figure(self, tab=None, path=None):
+        tab = tab or self.plots.currentWidget()
+        if not isinstance(tab, PlotTab):
+            return
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Save figure", f"{self.tag()}_{tab.action_id}.png",
+                "PNG (*.png);;PDF (*.pdf);;SVG (*.svg);;EPS (*.eps);;TIFF (*.tif);;All files (*)")
+            if not path:
+                return
+        tab.figure.savefig(path, dpi=self.dpi())
+        self.set_status(f"Figure saved: {path}")
+        return path
+
+    def save_open_plots(self, folder=None):
+        folder = folder or self._ask_folder("Folder for the open plots")
+        if not folder:
+            return
+        out = os.path.join(folder, self.tag())
+        os.makedirs(out, exist_ok=True)
+        saved = []
+        for i in range(self.plots.count()):
+            tab = self.plots.widget(i)
+            path = os.path.join(out, f"{self.tag()}_{tab.action_id}.png")
+            tab.figure.savefig(path, dpi=self.dpi())
+            saved.append(path)
+        self.write_log("\n".join(saved), header=f"Saved {len(saved)} plots")
+        self.set_status(f"Saved {len(saved)} plots in {out}")
+        return saved
+
+    def _save_job(self, label, fn):
+        self._start(label, lambda progress: fn(), lambda text: (
+            self.write_log(text, header=label), self.set_status(f"{label}: done.")))
+
+    def run_all(self, folder=None):
+        folder = folder or self._ask_folder("Folder for every plot and export")
+        if not folder:
+            return
+        out = os.path.join(folder, self.tag())
+        params = self.params()
+
+        def work(progress):
+            return self.session.run_all(out, params, progress=progress)
+
+        self._start("Running every plot", work,
+                    lambda text: (self.write_log(text, header=f"Saved every plot in {out}"),
+                                  self.set_status(f"Every plot saved in {out}.")))
+
+    def save_lengths(self, folder=None):
+        folder = folder or self._ask_folder("Folder for the length files")
+        if folder:
+            self._save_job("Saving lengths", lambda: self.session.save_lengths(folder))
+
+    def save_fit_report(self, path=None):
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self, "Save MLE report",
+                                                  f"{self.tag()}_mle_report.txt", "Text (*.txt)")
+        if path:
+            params = self.params()
+            self._save_job("Saving MLE report",
+                           lambda: self.session.save_fit_report(path, params))
+
+    def save_metrics(self, path=None):
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self, "Save graph metrics",
+                                                  f"{self.tag()}_graph_metrics.txt",
+                                                  "Text (*.txt)")
+        if path:
+            params = self.params()
+            self._save_job("Saving graph metrics",
+                           lambda: self.session.save_graph_metrics(path, params))
+
+    def save_intensity(self, folder=None):
+        folder = folder or self._ask_folder("Folder for the P21 and P20 grids")
+        if folder:
+            params = self.params()
+            self._save_job("Saving P21/P20", lambda: self.session.save_intensity(folder, params))
+
+    def convert_svg(self):
+        path, _ = QFileDialog.getOpenFileName(self, "SVG to convert", os.getcwd(),
+                                              "SVG files (*.svg)")
+        if not path:
+            return
+        split = QMessageBox.question(
+            self, APP_NAME, "Write one node file per stroke colour?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+        self._save_job("Converting SVG", lambda: self.session.convert_svg(path, split))
+
+    # ------------------------------------------------------------- misc
+    def about(self):
+        QMessageBox.about(
+            self, f"About {APP_NAME}",
+            f"<h3>{APP_NAME} {VERSION}</h3>"
+            "<p>Fracture Pattern Quantification in Python: a reimplementation of the "
+            "MATLAB toolbox FracPaQ 2.8 (Healy &amp; Rizzo 2021).</p>"
+            "<p>Roberto Emanuele Rizzo, David Healy. MIT licence.</p>")
+
+    def closeEvent(self, event):
+        if self.busy:
+            answer = QMessageBox.question(
+                self, APP_NAME, "A step is still running. Quit when it has finished?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                event.ignore()
+                return
+        self.pool.waitForDone()
+        event.accept()
+
+
+# ----------------------------------------------------------------------- main
+def make_app(argv=None):
+    """The QApplication, with the FracPaQPy name and icon (also the macOS Dock icon)."""
+    app = QApplication.instance()
+    if app is None:
+        QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
+            Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+        app = QApplication(list(argv or sys.argv))
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
+    app.setApplicationVersion(VERSION)
+    app.setOrganizationName(APP_NAME)
+    app.setWindowIcon(app_icon())
+    return app
+
+
+def main(argv=None):
+    argv = list(sys.argv if argv is None else argv)
+    app = make_app(argv)
+    win = FracPaQWindow()
+    win.show()
+    if len(argv) > 1 and os.path.isfile(argv[1]):
+        win.load(os.path.abspath(argv[1]))
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

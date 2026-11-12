@@ -33,13 +33,22 @@ dev = [
     "pytest-cov",
     "build",
 ]
+gui = [
+    "PySide6>=6.5",
+]
 
 [project.scripts]
 fracpaqpy-convert-svg = "fracpaqpy.utils.convert_svg:main"
 
+[project.gui-scripts]
+fracpaqpy-gui = "fracpaqpy.gui:main"
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["fracpaqpy*"]
+
+[tool.setuptools.package-data]
+"fracpaqpy.gui" = ["resources/*.jpg", "resources/*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

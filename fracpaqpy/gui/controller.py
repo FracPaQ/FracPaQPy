@@ -1,0 +1,746 @@
+"""
+controller.py -- everything the FracPaQPy GUI does, with no tkinter in it.
+
+A Session holds the loaded FractureNetwork and caches each analysis, keyed by
+the parameters that affect it, so changing a value re-runs only what depends
+on it. Every plot or report is one *action*:
+
+    session.run(action_id, params)  ->  Output(figure, text)
+
+`params` is a dict of the GUI's values as strings or booleans; they are
+parsed and checked here, and a ParamError carries a message fit to show the
+user. Figures are plain matplotlib Figure objects (not pyplot), so they can be
+embedded in a Tk or Qt window, saved, or used in tests with no display.
+Output.values holds the headline numbers of a step (name -> value) for a GUI
+results table; the text is unchanged and stays the human-readable record.
+
+The analysis calls are the same as in run_fracpaqpy.py.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+import numpy as np
+from matplotlib.collections import LineCollection
+from matplotlib.figure import Figure
+
+
+class ParamError(ValueError):
+    """A parameter the user typed is missing or invalid."""
+
+
+@dataclass
+class Output:
+    figure: Figure | None = None
+    text: str = ""
+    values: dict = field(default_factory=dict)   # headline numbers, for result tables
+
+
+@dataclass
+class Action:
+    id: str
+    tab: str
+    label: str
+    method: str
+    slow: bool = False          # run in a background thread in the GUI
+    needs: tuple = ()           # names of parameter groups it uses (for the GUI)
+
+
+# Tabs in display order, and their actions --------------------------------------
+TABS = [
+    ("data", "Data"),
+    ("maps", "Maps"),
+    ("dist", "Lengths & angles"),
+    ("stats", "MLE statistics"),
+    ("net", "Network"),
+    ("intensity", "Intensity & density"),
+    ("geomech", "Geomechanics"),
+    ("perm", "Permeability"),
+]
+
+ACTIONS = [
+    Action("trace_map", "data", "Trace map", "_trace_map"),
+    Action("summary", "data", "Summary", "_summary"),
+
+    Action("trace_length_map", "maps", "Trace length map", "_trace_length_map"),
+    Action("segment_length_map", "maps", "Segment length map", "_segment_length_map"),
+    Action("segment_angle_map", "maps", "Segment angle map", "_segment_angle_map"),
+
+    Action("trace_length_hist", "dist", "Trace length histogram", "_trace_length_hist"),
+    Action("segment_length_hist", "dist", "Segment length histogram", "_segment_length_hist"),
+    Action("angle_hist", "dist", "Strike histogram", "_angle_hist"),
+    Action("loglog", "dist", "Length log-log plot", "_loglog"),
+    Action("crossplot", "dist", "Strike vs length", "_crossplot"),
+    Action("rose", "dist", "Rose diagram", "_rose"),
+
+    Action("mle_ccdf", "stats", "Fit + CCDF", "_mle_ccdf", slow=True),
+    Action("mle_pdf", "stats", "PDF with fit", "_mle_pdf", slow=True),
+    Action("mle_xmin", "stats", "xmin diagnostics", "_mle_xmin", slow=True),
+
+    Action("node_map", "net", "Node map (I/Y/X)", "_node_map", slow=True),
+    Action("ternary", "net", "Ternary plot", "_ternary", slow=True),
+    Action("primal_graph", "net", "Primal graph", "_primal_graph", slow=True),
+    Action("dual_map", "net", "Dual graph (map)", "_dual_map", slow=True),
+    Action("dual_abstract", "net", "Dual graph (abstract)", "_dual_abstract", slow=True),
+    Action("graph_metrics", "net", "Topology metrics", "_graph_metrics", slow=True),
+
+    Action("p21", "intensity", "Intensity P21 map", "_p21", slow=True),
+    Action("p20", "intensity", "Density P20 map", "_p20", slow=True),
+    Action("scan_circles", "intensity", "Scan circles", "_scan_circles", slow=True),
+
+    Action("slip", "geomech", "Slip tendency map", "_slip"),
+    Action("dilation", "geomech", "Dilation tendency map", "_dilation"),
+
+    Action("perm_polar", "perm", "Permeability (polar)", "_perm_polar"),
+    Action("fabric_polar", "perm", "Fabric tensor (polar)", "_fabric_polar"),
+    Action("perm_summary", "perm", "Fabric + permeability", "_perm_summary"),
+]
+ACTIONS_BY_ID = {a.id: a for a in ACTIONS}
+
+# Default parameter values (strings as typed in the GUI) -------------------------
+DEFAULTS = {
+    "scale": "1.0",
+    "y_is_north": False,
+    "hist_bins": "20",
+    "angle_bins": "18",
+    "rose_bins": "36",
+    "rose_equal_area": False,
+    "loglog_data": "trace",
+    "mle_data": "trace",
+    "mle_power_law": True,
+    "mle_lognormal": True,
+    "mle_exponential": True,
+    "mle_truncated_power_law": True,
+    "snap_radius": "1.0",
+    "censored": False,
+    "small_world": False,
+    "radius": "",
+    "n_circles": "",
+    "sigma1": "100.0",
+    "sigma2": "50.0",
+    "theta": "0.0",
+    "aperture_mode": "constant",
+    "aperture": "1e-3",
+    "aperture_factor": "0.001",
+    "aperture_exponent": "0.5",
+    "connectivity": "1.0",
+    "dpi": "300",
+}
+
+
+# Parameter parsing ----------------------------------------------------------------
+def _float(params, key, label, positive=False, allow_blank=False, minimum=None):
+    raw = params.get(key, DEFAULTS.get(key, ""))
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        value = float(raw)
+    else:
+        text = str(raw).strip()
+        if text == "":
+            if allow_blank:
+                return None
+            raise ParamError(f"{label}: please enter a number.")
+        try:
+            value = float(text)
+        except ValueError:
+            raise ParamError(f"{label}: '{text}' is not a number.") from None
+    if not np.isfinite(value):
+        raise ParamError(f"{label}: must be a finite number.")
+    if positive and value <= 0:
+        raise ParamError(f"{label}: must be greater than zero.")
+    if minimum is not None and value < minimum:
+        raise ParamError(f"{label}: must be at least {minimum:g}.")
+    return value
+
+
+def _int(params, key, label, minimum=1, allow_blank=False):
+    value = _float(params, key, label, allow_blank=allow_blank)
+    if value is None:
+        return None
+    if value != int(value):
+        raise ParamError(f"{label}: must be a whole number.")
+    value = int(value)
+    if value < minimum:
+        raise ParamError(f"{label}: must be at least {minimum}.")
+    return value
+
+
+def _bool(params, key):
+    return bool(params.get(key, DEFAULTS.get(key, False)))
+
+
+def _choice(params, key, options):
+    value = params.get(key, DEFAULTS[key])
+    if value not in options:
+        raise ParamError(f"{key}: expected one of {options}, got {value!r}.")
+    return value
+
+
+# The session --------------------------------------------------------------------
+@dataclass
+class Session:
+    network: object = None
+    path: str | None = None
+    _cache: dict = field(default_factory=dict)
+
+    # ---------------------------------------------------------------- loading
+    def load(self, path, params) -> str:
+        """Load a FracPaQ node file (.txt) or an SVG file; returns a summary."""
+        if not path:
+            raise ParamError("Choose an input file first.")
+        if not os.path.isfile(path):
+            raise ParamError(f"File not found: {path}")
+        scale = _float(params, "scale", "Scale", positive=True)
+        y_is_north = _bool(params, "y_is_north")
+        if path.lower().endswith(".svg"):
+            from ..core.io import load_svg_file
+            network = load_svg_file(path, y_is_north=y_is_north, scale=scale)
+        else:
+            from ..core.io import load_node_file
+            network = load_node_file(path, y_is_north=y_is_north, scale=scale)
+        if network.n_traces == 0:
+            raise ParamError("No fracture traces were found in that file.")
+        self.network = network
+        self.path = path
+        self._cache = {}
+        return self.summary_text()
+
+    @property
+    def loaded(self):
+        return self.network is not None
+
+    def _require(self):
+        if self.network is None:
+            raise ParamError("Load a fracture trace file first (Data tab).")
+        return self.network
+
+    # ----------------------------------------------------------- basic arrays
+    def trace_lengths(self):
+        return np.array([t.polyline_length for t in self._require().traces])
+
+    def segment_lengths(self):
+        return np.array([s.length for t in self._require().traces for s in t.segments])
+
+    def segment_angles(self):
+        return np.array([s.angle for t in self._require().traces for s in t.segments])
+
+    def summary_values(self):
+        """The summary as numbers (name -> value), for a statistics table."""
+        net = self._require()
+        tl, sl, sa = self.trace_lengths(), self.segment_lengths(), self.segment_angles()
+        from ..core.geometry import circular_mean
+        values = {"Traces": net.n_traces, "Segments": net.n_segments}
+        if net.domain_area is not None:
+            values["Domain area"] = net.domain_area
+        values.update({
+            "Trace length min": tl.min(), "Trace length median": float(np.median(tl)),
+            "Trace length max": tl.max(), "Total trace length": tl.sum(),
+            "Segment length min": sl.min(), "Segment length median": float(np.median(sl)),
+            "Segment length max": sl.max(),
+            "Mean strike (deg)": circular_mean(sa, weights=sl),
+        })
+        return values
+
+    def summary_text(self):
+        net = self._require()
+        tl, sl, sa = self.trace_lengths(), self.segment_lengths(), self.segment_angles()
+        from ..core.geometry import circular_mean
+        b = net.domain_bounds
+        lines = [
+            f"File: {os.path.basename(self.path) if self.path else '(none)'}",
+            f"Traces: {net.n_traces}    Segments: {net.n_segments}",
+            f"Domain: x {b[0]:.4g} to {b[1]:.4g}, y {b[2]:.4g} to {b[3]:.4g};"
+            f"  area {net.domain_area:.4g}" if b else "Domain: (unknown)",
+            f"Trace length: min {tl.min():.4g}, median {np.median(tl):.4g}, "
+            f"max {tl.max():.4g}, total {tl.sum():.4g}",
+            f"Segment length: min {sl.min():.4g}, median {np.median(sl):.4g}, "
+            f"max {sl.max():.4g}",
+            f"Mean strike (length-weighted): {circular_mean(sa, weights=sl):.1f} deg",
+        ]
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------- dispatch
+    def run(self, action_id, params) -> Output:
+        action = ACTIONS_BY_ID.get(action_id)
+        if action is None:
+            raise ParamError(f"Unknown action {action_id!r}.")
+        self._require()
+        return getattr(self, action.method)(params)
+
+    # --------------------------------------------------------- cached analyses
+    def _cached(self, name, key, compute):
+        hit = self._cache.get(name)
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        value = compute()
+        self._cache[name] = (key, value)
+        return value
+
+    def classified(self, params):
+        """Network with I/Y/X nodes classified for the current snap radius/censoring."""
+        snap = _float(params, "snap_radius", "Snap radius", minimum=0.0)
+        censored = _bool(params, "censored")
+
+        def compute():
+            from ..analysis.network import classify_nodes
+            return classify_nodes(self._require(), snap_radius=snap, censored=censored)
+        return self._cached("classified", (snap, censored), compute)
+
+    def dual_graph(self, params):
+        snap = _float(params, "snap_radius", "Snap radius", minimum=0.0)
+        net = self.classified(params)
+
+        def compute():
+            from ..analysis.network import build_dual_graph
+            return build_dual_graph(net, snap_radius=snap)
+        return self._cached("dual", (snap, _bool(params, "censored")), compute)
+
+    def primal_graph(self, params):
+        net = self.classified(params)
+
+        def compute():
+            from ..analysis.network import build_graph
+            G = build_graph(net)
+            net.graph = G
+            return G
+        G = self._cached("primal", (_float(params, "snap_radius", "Snap radius"),
+                                    _bool(params, "censored")), compute)
+        net.graph = G
+        return G
+
+    def mle_fit(self, params):
+        data_kind = _choice(params, "mle_data", ("trace", "segment"))
+        names = [n for n in ("power_law", "lognormal", "exponential", "truncated_power_law")
+                 if _bool(params, f"mle_{n}")]
+        if "power_law" not in names:
+            names.insert(0, "power_law")     # the package always fits the power law
+        data = self.trace_lengths() if data_kind == "trace" else self.segment_lengths()
+
+        def compute():
+            try:
+                from ..analysis.statistics import fit_distribution
+            except ImportError as err:
+                raise ParamError(
+                    "MLE statistics need the 'powerlaw' package "
+                    "(pip install powerlaw).") from err
+            return fit_distribution(data, distributions=names)
+        return self._cached("mle", (data_kind, tuple(names)), compute), data_kind
+
+    def scan(self, params):
+        radius = _float(params, "radius", "Scan circle radius", positive=True, allow_blank=True)
+        n_circles = _int(params, "n_circles", "Circles per axis", minimum=1, allow_blank=True)
+
+        def compute():
+            from ..analysis.intensity_density import compute_intensity
+            return compute_intensity(self._require(), n_circles=n_circles, radius=radius)
+        return self._cached("scan", (radius, n_circles), compute)
+
+    def geomech(self, params):
+        s1 = _float(params, "sigma1", "Sigma 1")
+        s2 = _float(params, "sigma2", "Sigma 2")
+        theta = _float(params, "theta", "Sigma 1 azimuth")
+        if s1 < s2:
+            raise ParamError("Sigma 1 must be greater than or equal to sigma 2.")
+
+        def compute():
+            from ..analysis.geomechanics import compute_geomechanics
+            return compute_geomechanics(self._require(), sigma1=s1, sigma2=s2, theta=theta)
+        return self._cached("geomech", (s1, s2, theta), compute)
+
+    def permeability(self, params):
+        mode = _choice(params, "aperture_mode", ("constant", "power_law"))
+        conn = _float(params, "connectivity", "Connectivity", minimum=0.0)
+        kwargs = dict(connectivity=conn)
+        if mode == "constant":
+            kwargs["aperture"] = _float(params, "aperture", "Aperture", positive=True)
+        else:
+            kwargs["aperture_factor"] = _float(params, "aperture_factor", "Aperture factor",
+                                               positive=True)
+            kwargs["aperture_exponent"] = _float(params, "aperture_exponent",
+                                                 "Aperture exponent")
+
+        def compute():
+            from ..analysis.permeability import compute_permeability
+            return compute_permeability(self._require(), **kwargs)
+        return self._cached("perm", tuple(sorted(kwargs.items())), compute)
+
+    # ----------------------------------------------------------- figure helpers
+    @staticmethod
+    def _fig(w=7.0, h=6.0, polar=False):
+        fig = Figure(figsize=(w, h), layout="constrained")
+        ax = fig.add_subplot(projection="polar" if polar else None)
+        return fig, ax
+
+    # ------------------------------------------------------------------ data
+    def _trace_map(self, params):
+        net = self._require()
+        fig, ax = self._fig(7, 7)
+        lc = LineCollection([t.nodes for t in net.traces], colors="k", linewidths=0.8)
+        ax.add_collection(lc)
+        ax.autoscale()
+        ax.set_aspect("equal")
+        if not _bool(params, "y_is_north"):
+            ax.invert_yaxis()       # screen/SVG coordinates: y increases downwards
+        ax.set_xlabel("x")
+        ax.set_ylabel("y")
+        ax.set_title(f"Traces, n = {net.n_traces}")
+        return Output(fig, self.summary_text(), self.summary_values())
+
+    def _summary(self, params):
+        return Output(None, self.summary_text(), self.summary_values())
+
+    # ------------------------------------------------------------------ maps
+    def _map(self, func_name, params):
+        from ..plotting import maps
+        fig, ax = self._fig(7, 7.5)
+        getattr(maps, func_name)(self._require(), ax=ax)
+        return fig
+
+    def _trace_length_map(self, params):
+        return Output(self._map("plot_trace_length_map", params))
+
+    def _segment_length_map(self, params):
+        return Output(self._map("plot_segment_length_map", params))
+
+    def _segment_angle_map(self, params):
+        return Output(self._map("plot_segment_angle_map", params))
+
+    # ---------------------------------------------------------- distributions
+    def _trace_length_hist(self, params):
+        from ..plotting.distributions import plot_length_histogram
+        tl = self.trace_lengths()
+        fig, ax = self._fig(7, 5)
+        plot_length_histogram(tl, ax=ax, n_bins=_int(params, "hist_bins", "Length bins"),
+                              xlabel="Trace length", title=f"Trace lengths, n={len(tl)}")
+        return Output(fig, f"Trace lengths: n = {len(tl)}, mean {tl.mean():.4g}, "
+                           f"median {np.median(tl):.4g}")
+
+    def _segment_length_hist(self, params):
+        from ..plotting.distributions import plot_length_histogram
+        sl = self.segment_lengths()
+        fig, ax = self._fig(7, 5)
+        plot_length_histogram(sl, ax=ax, n_bins=_int(params, "hist_bins", "Length bins"),
+                              xlabel="Segment length", title=f"Segment lengths, n={len(sl)}")
+        return Output(fig, f"Segment lengths: n = {len(sl)}, mean {sl.mean():.4g}, "
+                           f"median {np.median(sl):.4g}")
+
+    def _angle_hist(self, params):
+        from ..plotting.distributions import plot_angle_histogram
+        sa = self.segment_angles()
+        fig, ax = self._fig(7, 5)
+        plot_angle_histogram(sa, ax=ax, n_bins=_int(params, "angle_bins", "Strike bins"),
+                             title=f"Segment strikes, n={len(sa)}")
+        return Output(fig)
+
+    def _loglog(self, params):
+        from ..plotting.distributions import plot_length_loglog
+        kind = _choice(params, "loglog_data", ("trace", "segment"))
+        data = self.trace_lengths() if kind == "trace" else self.segment_lengths()
+        fig, ax = self._fig(7, 5)
+        plot_length_loglog(data, ax=ax, n_bins=_int(params, "hist_bins", "Length bins"),
+                           xlabel=f"{kind.capitalize()} length",
+                           title=f"{kind.capitalize()} length log-log")
+        return Output(fig)
+
+    def _crossplot(self, params):
+        from ..plotting.distributions import plot_angle_length_crossplot
+        fig, ax = self._fig(6.5, 6)
+        plot_angle_length_crossplot(self.segment_angles(), self.segment_lengths(), ax=ax)
+        return Output(fig)
+
+    def _rose(self, params):
+        from ..plotting.rose import plot_rose
+        equal_area = _bool(params, "rose_equal_area")
+        fig, ax = self._fig(6.5, 6.5, polar=True)
+        plot_rose(self.segment_angles(), ax=ax, n_bins=_int(params, "rose_bins", "Rose bins",
+                                                            minimum=2),
+                  equal_area=equal_area,
+                  title="Rose diagram" + (" (equal-area)" if equal_area else ""))
+        return Output(fig)
+
+    # ------------------------------------------------------------ statistics
+    @staticmethod
+    def _fit_text(fit):
+        pl = fit["power_law"]
+        return (f"MLE fit: xmin = {fit['xmin']:.4g}, alpha = {pl['alpha']:.3f} "
+                f"+/- {pl['sigma']:.3f}\nBest fit: {fit['best']}\n{fit['summary']}")
+
+    @staticmethod
+    def _fit_values(fit):
+        pl = fit["power_law"]
+        return {"xmin": fit["xmin"], "alpha": pl["alpha"], "alpha sigma": pl["sigma"],
+                "n tail": fit.get("n_tail"), "Best fit": fit["best"]}
+
+    def _mle_ccdf(self, params):
+        from ..plotting.distributions import plot_ccdf_with_fits
+        fit, kind = self.mle_fit(params)
+        fig, ax = self._fig(7.5, 6)
+        plot_ccdf_with_fits(fit, ax=ax, xlabel=f"{kind.capitalize()} length",
+                            title=f"CCDF: {kind} lengths")
+        return Output(fig, self._fit_text(fit), self._fit_values(fit))
+
+    def _mle_pdf(self, params):
+        from ..plotting.distributions import plot_pdf_with_fit
+        fit, kind = self.mle_fit(params)
+        fig, ax = self._fig(7.5, 6)
+        plot_pdf_with_fit(fit, ax=ax, xlabel=f"{kind.capitalize()} length",
+                          title=f"PDF: {kind} lengths")
+        return Output(fig, self._fit_text(fit), self._fit_values(fit))
+
+    def _mle_xmin(self, params):
+        from ..plotting.distributions import plot_xmin_diagnostics
+        fit, _ = self.mle_fit(params)
+        # No layout engine: plot_xmin_diagnostics calls tight_layout itself.
+        fig = Figure(figsize=(13, 4))
+        axes = fig.subplots(1, 3)
+        plot_xmin_diagnostics(fit, axes=axes)
+        return Output(fig)
+
+    def save_fit_report(self, path, params):
+        fit, _ = self.mle_fit(params)          # raises a clear error if powerlaw is missing
+        from ..analysis.statistics import export_fit_report
+        export_fit_report(fit, path)
+        return f"MLE report saved: {path}"
+
+    # --------------------------------------------------------------- network
+    def _node_text(self, net):
+        from ..analysis.network import connectivity_fractions
+        f = connectivity_fractions(net)
+        return (f"Nodes: I = {f['nI']}, Y = {f['nY']}, X = {f['nX']}\n"
+                f"Connectivity: CI = {f['CI']:.3f}, CY = {f['CY']:.3f}, CX = {f['CX']:.3f}")
+
+    @staticmethod
+    def _node_values(net):
+        from ..analysis.network import connectivity_fractions
+        f = connectivity_fractions(net)
+        return {"I-nodes": f["nI"], "Y-nodes": f["nY"], "X-nodes": f["nX"],
+                "CI": f["CI"], "CY": f["CY"], "CX": f["CX"]}
+
+    def _node_map(self, params):
+        from ..plotting.node_map import plot_node_map
+        net = self.classified(params)
+        fig, ax = self._fig(7, 7.5)
+        plot_node_map(net, ax=ax)
+        return Output(fig, self._node_text(net), self._node_values(net))
+
+    def _ternary(self, params):
+        from ..plotting.connectivity import plot_ternary
+        net = self.classified(params)
+        fig, ax = self._fig(7, 6.2)
+        plot_ternary(net, ax=ax)
+        return Output(fig, self._node_text(net), self._node_values(net))
+
+    def _primal_graph(self, params):
+        from ..plotting.node_map import plot_primal_graph
+        G = self.primal_graph(params)
+        net = self.classified(params)
+        fig, ax = self._fig(7, 7.5)
+        plot_primal_graph(net, ax=ax)
+        return Output(fig, f"Primal graph: {G.number_of_nodes()} nodes, "
+                           f"{G.number_of_edges()} edges",
+                      {"Primal nodes": G.number_of_nodes(), "Primal edges": G.number_of_edges()})
+
+    def _dual_map(self, params):
+        from ..plotting.node_map import plot_dual_graph_map
+        G = self.dual_graph(params)
+        fig, ax = self._fig(7, 7.5)
+        plot_dual_graph_map(self.classified(params), G, ax=ax)
+        return Output(fig, f"Dual graph: {G.number_of_nodes()} nodes (traces), "
+                           f"{G.number_of_edges()} edges (intersections)",
+                      {"Dual nodes": G.number_of_nodes(), "Dual edges": G.number_of_edges()})
+
+    def _dual_abstract(self, params):
+        from ..plotting.node_map import plot_dual_graph_abstract
+        G = self.dual_graph(params)
+        fig, ax = self._fig(7, 7)
+        plot_dual_graph_abstract(G, ax=ax)
+        return Output(fig, f"Dual graph: {G.number_of_nodes()} nodes, "
+                           f"{G.number_of_edges()} edges",
+                      {"Dual nodes": G.number_of_nodes(), "Dual edges": G.number_of_edges()})
+
+    def _graph_metrics(self, params):
+        from ..analysis.network import topology_metrics, compare_with_random
+        G = self.dual_graph(params)
+        m = topology_metrics(G)
+        net = self.classified(params)
+        lines = [self._node_text(net), "", "Dual graph metrics:"]
+        values = self._node_values(net)
+        for k, v in m.items():
+            if isinstance(v, (int, float, np.integer, np.floating)):
+                values[f"Dual {k}"] = v
+                lines.append(f"  {k}: {v:.4g}" if isinstance(v, (float, np.floating))
+                             else f"  {k}: {v}")
+        if _bool(params, "small_world"):
+            sw = compare_with_random(G)
+            C, Crw = sw["original"]["clustering_coefficient"], sw["rewired"]["clustering_coefficient"]
+            E, Erw = sw["original"]["efficiency"], sw["rewired"]["efficiency"]
+            lines.append("")
+            lines.append(f"Small-world: C/C_rewired = {C / Crw:.2f}, E/E_rewired = {E / Erw:.2f}"
+                         if Crw > 0 else "Small-world: C_rewired = 0 (no clustering when rewired)")
+            if Crw > 0:
+                values["C/C_rewired"] = C / Crw
+            if Erw > 0:
+                values["E/E_rewired"] = E / Erw
+        return Output(None, "\n".join(lines), values)
+
+    def save_graph_metrics(self, path, params):
+        from ..analysis.network import export_graph_metrics
+        snap = _float(params, "snap_radius", "Snap radius", minimum=0.0)
+        export_graph_metrics(self.classified(params), path, snap_radius=snap)
+        return f"Graph metrics saved: {path}"
+
+    # ------------------------------------------------------ intensity/density
+    def _scan_text(self, s):
+        return (f"Scan circles: radius = {s.radius:.4g}, grid = "
+                f"{len(s.x_centres)} x {len(s.y_centres)}\n"
+                f"P21 range: {np.nanmin(s.P21):.4g} to {np.nanmax(s.P21):.4g}\n"
+                f"P20 range: {np.nanmin(s.P20):.4g} to {np.nanmax(s.P20):.4g}")
+
+    @staticmethod
+    def _scan_values(s):
+        return {"Scan radius": s.radius, "Grid nx": len(s.x_centres),
+                "Grid ny": len(s.y_centres),
+                "P21 min": np.nanmin(s.P21), "P21 max": np.nanmax(s.P21),
+                "P21 mean": np.nanmean(s.P21),
+                "P20 min": np.nanmin(s.P20), "P20 max": np.nanmax(s.P20),
+                "P20 mean": np.nanmean(s.P20)}
+
+    def _p21(self, params):
+        from ..plotting.maps import plot_intensity_map
+        s = self.scan(params)
+        fig, ax = self._fig(7, 7.5)
+        plot_intensity_map(s, network=self._require(), ax=ax)
+        return Output(fig, self._scan_text(s), self._scan_values(s))
+
+    def _p20(self, params):
+        from ..plotting.maps import plot_density_map
+        s = self.scan(params)
+        fig, ax = self._fig(7, 7.5)
+        plot_density_map(s, network=self._require(), ax=ax)
+        return Output(fig, self._scan_text(s), self._scan_values(s))
+
+    def _scan_circles(self, params):
+        from ..plotting.maps import plot_scan_circles
+        s = self.scan(params)
+        fig, ax = self._fig(7, 7.5)
+        plot_scan_circles(s, network=self._require(), ax=ax)
+        return Output(fig, self._scan_text(s), self._scan_values(s))
+
+    def save_intensity(self, folder, params):
+        from ..analysis.intensity_density import export_intensity_density
+        s = self.scan(params)
+        p21 = os.path.join(folder, "intensity_P21.txt")
+        p20 = os.path.join(folder, "density_P20.txt")
+        export_intensity_density(s, intensity_path=p21, density_path=p20)
+        return f"Saved {p21}\nSaved {p20}"
+
+    # -------------------------------------------------------- geomechanics
+    def _geo_text(self, g):
+        return (f"Slip tendency: Ts_max = {g.ts_max:.4f}, normalised range "
+                f"{g.slip_tendency_norm.min():.3f} to {g.slip_tendency_norm.max():.3f}\n"
+                f"Dilation tendency range {g.dilation_tendency.min():.3f} to "
+                f"{g.dilation_tendency.max():.3f}")
+
+    @staticmethod
+    def _geo_values(g):
+        return {"Ts_max": g.ts_max,
+                "Ts (normalised) min": g.slip_tendency_norm.min(),
+                "Ts (normalised) max": g.slip_tendency_norm.max(),
+                "Td min": g.dilation_tendency.min(), "Td max": g.dilation_tendency.max()}
+
+    def _slip(self, params):
+        from ..plotting.maps import plot_slip_tendency_map
+        g = self.geomech(params)
+        fig, ax = self._fig(7, 7.5)
+        plot_slip_tendency_map(self._require(), g, ax=ax)
+        return Output(fig, self._geo_text(g), self._geo_values(g))
+
+    def _dilation(self, params):
+        from ..plotting.maps import plot_dilation_tendency_map
+        g = self.geomech(params)
+        fig, ax = self._fig(7, 7.5)
+        plot_dilation_tendency_map(self._require(), g, ax=ax)
+        return Output(fig, self._geo_text(g), self._geo_values(g))
+
+    # -------------------------------------------------------- permeability
+    def _perm_text(self, p):
+        ratio = f"{p.K_max / p.K_min:.2f}" if p.K_min > 0 else "inf"
+        return (f"Permeability: K_max = {p.K_max:.3e}, K_min = {p.K_min:.3e}, "
+                f"anisotropy {ratio}\ntr(F2) = {np.trace(p.F2):.4f}")
+
+    @staticmethod
+    def _perm_values(p):
+        return {"K_max": p.K_max, "K_min": p.K_min,
+                "Anisotropy K_max/K_min": p.K_max / p.K_min if p.K_min > 0 else float("inf"),
+                "tr(F2)": float(np.trace(p.F2))}
+
+    def _perm_polar(self, params):
+        from ..plotting.permeability_plot import plot_permeability_polar
+        p = self.permeability(params)
+        fig, ax = self._fig(6.5, 6.5, polar=True)
+        plot_permeability_polar(p, ax=ax)
+        return Output(fig, self._perm_text(p), self._perm_values(p))
+
+    def _fabric_polar(self, params):
+        from ..plotting.permeability_plot import plot_fabric_tensor_polar
+        p = self.permeability(params)
+        fig, ax = self._fig(6.5, 6.5, polar=True)
+        plot_fabric_tensor_polar(p, ax=ax)
+        return Output(fig, self._perm_text(p), self._perm_values(p))
+
+    def _perm_summary(self, params):
+        # Same two panels as plotting.permeability_plot.plot_permeability_summary,
+        # built on a plain Figure so it can be embedded in the window.
+        from ..plotting.permeability_plot import plot_fabric_tensor_polar, plot_permeability_polar
+        p = self.permeability(params)
+        fig = Figure(figsize=(12, 5), layout="constrained")
+        ax1 = fig.add_subplot(1, 2, 1, projection="polar")
+        ax2 = fig.add_subplot(1, 2, 2, projection="polar")
+        plot_fabric_tensor_polar(p, ax=ax1)
+        plot_permeability_polar(p, ax=ax2)
+        return Output(fig, self._perm_text(p), self._perm_values(p))
+
+    # ------------------------------------------------------------ exports
+    def save_lengths(self, folder):
+        tl = os.path.join(folder, "trace_lengths.txt")
+        sl = os.path.join(folder, "segment_lengths.txt")
+        np.savetxt(tl, self.trace_lengths(), fmt="%.6f")
+        np.savetxt(sl, self.segment_lengths(), fmt="%.6f")
+        return f"Saved {tl}\nSaved {sl}"
+
+    def run_all(self, folder, params, tabs=None, progress=None):
+        """Every plot in the chosen tabs (default: all) saved as PNG in folder,
+        plus the text exports, as run_fracpaqpy.py does. Returns a log string."""
+        self._require()
+        os.makedirs(folder, exist_ok=True)
+        dpi = _int(params, "dpi", "DPI", minimum=50)
+        log = [self.save_lengths(folder)]
+        chosen = [a for a in ACTIONS if tabs is None or a.tab in tabs]
+        for i, action in enumerate(chosen):
+            if progress:
+                progress(i, len(chosen), action.label)
+            try:
+                out = self.run(action.id, params)
+            except ParamError as err:
+                log.append(f"{action.label}: skipped ({err})")
+                continue
+            if out.figure is not None:
+                path = os.path.join(folder, f"{action.id}.png")
+                out.figure.savefig(path, dpi=dpi)
+                log.append(f"{action.label}: {path}")
+            if out.text and action.id in ("summary", "graph_metrics"):
+                with open(os.path.join(folder, f"{action.id}.txt"), "w") as fh:
+                    fh.write(out.text + "\n")
+        for name, saver in (("intensity", lambda: self.save_intensity(folder, params)),
+                            ("mle report", lambda: self.save_fit_report(
+                                os.path.join(folder, "mle_report.txt"), params))):
+            try:
+                log.append(saver())
+            except ParamError as err:
+                log.append(f"{name}: skipped ({err})")
+        return "\n".join(log)
+
+    def convert_svg(self, svg_path, split_colours=False):
+        from ..utils.convert_svg import convert_svg_to_txt
+        paths = convert_svg_to_txt(svg_path, split_colours=split_colours)
+        return "Converted:\n" + "\n".join(f"  {p}" for p in paths)
