@@ -128,6 +128,26 @@ DEFAULTS = {
     "aperture_factor": "0.001",
     "aperture_exponent": "0.5",
     "connectivity": "1.0",
+    # Brown & Bruhn (1998) options of the Fluid flow group
+    "tanh_c0": "0.0",
+    "tanh_c1": "1e-3",
+    "tanh_c2": "100.0",
+    "scale_with": "segment",
+    "connectivity_mode": "fixed",
+    "threshold_on": True,
+    "threshold": "3.6",
+    "matrix_on": False,
+    "matrix_kmax": "1e-15",
+    "matrix_kmin": "1e-15",
+    "matrix_azimuth": "0.0",
+    "closure_on": False,
+    "slip_on": False,
+    "slip_C": "8.3e-6",
+    "slip_D": "2.41",
+    "slip_mu": "0.6",
+    "slip_beta": "0.001",
+    "slip_rule": "variance",
+    "metres_per_unit": "",
     "dpi": "300",
 }
 
@@ -136,6 +156,7 @@ DEFAULTS = {
 # The unit the coordinates are in after scaling. It only labels plots and tables;
 # nothing is converted. "" means unspecified (no unit shown).
 UNITS = ["", "px", "mm", "cm", "m", "km"]
+METRES_PER_UNIT = {"mm": 1e-3, "cm": 1e-2, "m": 1.0, "km": 1e3}
 UNIT_NAMES = {"": "(none)", "px": "pixels (px)", "mm": "millimetres (mm)",
               "cm": "centimetres (cm)", "m": "metres (m)", "km": "kilometres (km)"}
 
@@ -397,27 +418,98 @@ class Session:
             return compute_geomechanics(self._require(), sigma1=s1, sigma2=s2, theta=theta)
         return self._cached("geomech", (s1, s2, theta), compute)
 
+    def metres_per_unit(self, params):
+        """Metres per map unit: the typed value, or from the length unit."""
+        value = _float(params, "metres_per_unit", "Metres per map unit", positive=True,
+                       allow_blank=True)
+        if value is None:
+            value = METRES_PER_UNIT.get(self.unit)
+        if value is None:
+            raise ParamError(
+                "Metres per map unit: required with stress-dependent aperture. Enter it, "
+                "or set the length unit (mm, cm, m or km) on the Data tab.")
+        return value
+
     def permeability(self, params):
-        mode = _choice(params, "aperture_mode", ("constant", "power_law"))
-        # lambda in [0, 1]: K = (lambda/12)(tr(P) I - P) keeps the 1/12 of the
-        # cubic law separate; 0 = disconnected network, 1 = infinitely long,
-        # fully connected fractures (Oda 1986).
-        conn = _float(params, "connectivity", "Connectivity (lambda)", minimum=0.0)
-        if conn > 1.0:
-            raise ParamError("Connectivity (lambda): must be between 0 and 1.")
-        kwargs = dict(connectivity=conn)
+        mode = _choice(params, "aperture_mode", ("constant", "power_law", "tanh"))
+        scale_with = _choice(params, "scale_with", ("segment", "trace"))
+        cmode = _choice(params, "connectivity_mode", ("fixed", "fit"))
+        kwargs = dict(scale_with=scale_with)
+        if cmode == "fixed":
+            # lambda in [0, 1]: K = (lambda/12)(tr(P) I - P) keeps the 1/12 of the
+            # cubic law separate; 0 = disconnected network, 1 = infinitely long,
+            # fully connected fractures (Oda 1986).
+            conn = _float(params, "connectivity", "Connectivity (lambda)", minimum=0.0)
+            if conn > 1.0:
+                raise ParamError("Connectivity (lambda): must be between 0 and 1.")
+            kwargs["connectivity"] = conn
+        else:
+            kwargs["connectivity"] = "fit"
+            kwargs["connectivity_threshold"] = (
+                _float(params, "threshold", "Percolation threshold", positive=True)
+                if _bool(params, "threshold_on") else None)
         if mode == "constant":
             kwargs["aperture"] = _float(params, "aperture", "Aperture", positive=True)
-        else:
+        elif mode == "power_law":
             kwargs["aperture_factor"] = _float(params, "aperture_factor", "Aperture factor",
                                                positive=True)
             kwargs["aperture_exponent"] = _float(params, "aperture_exponent",
                                                  "Aperture exponent")
+        else:
+            kwargs["aperture_model"] = "tanh"
+            kwargs["aperture_tanh"] = (
+                _float(params, "tanh_c0", "tanh c0", minimum=0.0),
+                _float(params, "tanh_c1", "tanh c1", minimum=0.0),
+                _float(params, "tanh_c2", "tanh c2", positive=True))
+        if _bool(params, "matrix_on"):
+            kmax = _float(params, "matrix_kmax", "Matrix k max", minimum=0.0)
+            kmin = _float(params, "matrix_kmin", "Matrix k min", minimum=0.0)
+            if kmax < kmin:
+                raise ParamError("Matrix permeability: k max must be >= k min.")
+            kwargs["matrix_permeability"] = (
+                kmax, kmin, _float(params, "matrix_azimuth", "Matrix k max azimuth"))
+        closure, slip = _bool(params, "closure_on"), _bool(params, "slip_on")
+        if closure or slip:
+            # Same stresses as the Geomechanics group, in MPa.
+            s1 = _float(params, "sigma1", "Sigma 1", positive=True)
+            s2 = _float(params, "sigma2", "Sigma 2", positive=True)
+            if s1 < s2:
+                raise ParamError("Sigma 1 must be greater than or equal to sigma 2.")
+            kwargs["stress"] = (s1, s2, _float(params, "theta", "Sigma 1 azimuth"))
+            kwargs["closure"] = closure
+            kwargs["metres_per_unit"] = self.metres_per_unit(params)
+            if slip:
+                D = _float(params, "slip_D", "Fractal dimension D")
+                if not 2.0 < D < 3.0:
+                    raise ParamError("Fractal dimension D: must be between 2 and 3.")
+                beta = _float(params, "slip_beta", "Slip fraction beta", positive=True)
+                if beta > 1.0:
+                    raise ParamError("Slip fraction beta: must be at most 1.")
+                kwargs["slip"] = (
+                    ("C", _float(params, "slip_C", "Slip constant C", positive=True)),
+                    ("D", D),
+                    ("mu", _float(params, "slip_mu", "Friction mu", minimum=0.0)),
+                    ("beta", beta))
+                kwargs["slip_rule"] = _choice(params, "slip_rule", ("variance", "table1"))
+        key = tuple(sorted(kwargs.items()))
+        if cmode == "fit":
+            # connections per line need the classified I-Y-X nodes
+            net = self.classified(params)
+            key += (("nodes", _float(params, "snap_radius", "Snap radius"),
+                     _bool(params, "censored")),)
+        else:
+            net = self._require()
 
         def compute():
+            import warnings as _w
             from ..analysis.permeability import compute_permeability
-            return compute_permeability(self._require(), **kwargs)
-        return self._cached("perm", tuple(sorted(kwargs.items())), compute)
+            call = dict(kwargs)
+            if "slip" in call:
+                call["slip"] = dict(call["slip"])
+            with _w.catch_warnings():       # reported in the log instead
+                _w.simplefilter("ignore")
+                return compute_permeability(net, **call)
+        return self._cached("perm", key, compute)
 
     # ----------------------------------------------------------- figure helpers
     @staticmethod
@@ -747,14 +839,36 @@ class Session:
     # -------------------------------------------------------- permeability
     def _perm_text(self, p):
         ratio = f"{p.K_max / p.K_min:.2f}" if p.K_min > 0 else "inf"
-        return (f"Permeability: K_max = {p.K_max:.3e}, K_min = {p.K_min:.3e}, "
-                f"anisotropy {ratio}\ntr(F2) = {np.trace(p.F2):.4f}")
+        lines = [f"Permeability: K_max = {p.K_max:.3e}, K_min = {p.K_min:.3e}, "
+                 f"anisotropy {ratio}, K_max azimuth {p.K_max_azimuth:.1f} deg",
+                 f"tr(F2) = {np.trace(p.F2):.4f}, lambda = {p.connectivity:.3f}"
+                 + (" (fitted)" if p.connectivity_mode == "fit" else "")]
+        if p.intersections_per_line is not None:
+            cl = ("n/a" if p.connections_per_line is None
+                  else f"{p.connections_per_line:.3g}")
+            lines.append(f"Intersections per line {p.intersections_per_line:.3g} "
+                         f"(random sticks), connections per line C_L {cl} (observed)")
+        if p.normal_stress is not None:
+            lines.append(f"Mean aperture {p.apertures.mean():.3e} m "
+                         f"(initial {p.apertures_initial.mean():.3e} m), "
+                         f"{int(p.slipped.sum())} of {len(p.slipped)} segments slipping")
+        lines += [f"Warning: {w}" for w in p.warnings]
+        return "\n".join(lines)
 
     @staticmethod
     def _perm_values(p):
-        return {"K_max": p.K_max, "K_min": p.K_min,
-                "Anisotropy K_max/K_min": p.K_max / p.K_min if p.K_min > 0 else float("inf"),
-                "tr(F2)": float(np.trace(p.F2))}
+        out = {"K_max": p.K_max, "K_min": p.K_min,
+               "Anisotropy K_max/K_min": p.K_max / p.K_min if p.K_min > 0 else float("inf"),
+               "K_max azimuth": p.K_max_azimuth,
+               "tr(F2)": float(np.trace(p.F2)),
+               "lambda": p.connectivity}
+        if p.intersections_per_line is not None:
+            out["Intersections per line"] = p.intersections_per_line
+            out["Connections per line C_L"] = p.connections_per_line
+        if p.normal_stress is not None:
+            out["Mean aperture"] = float(p.apertures.mean())
+            out["Segments slipping"] = int(p.slipped.sum())
+        return out
 
     def _perm_polar(self, params):
         from ..plotting.permeability_plot import plot_permeability_polar

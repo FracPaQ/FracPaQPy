@@ -263,7 +263,24 @@ The rules differ by up to 2.5× in K_max and shift the K_max azimuth by up to
 - **Decided (Roberto, Q9):** `variance` is the default and `table1` is the
   "as in B&B98" option. The port keeps the original `code` rule.
 
-## 4. Proposed integration design
+## 4. Integration design (implemented)
+
+Implemented on 2026-11-12 as described below.
+
+- **Library:** `fracpaqpy/analysis/permeability.py` holds
+  `compute_permeability` plus `lambda_fit`, `intersections_per_line`,
+  `connections_per_line`, `walsh_closure` and `slip_aperture_variance`.
+- **GUI:** `gui/controller.py` and the Fluid flow page in `gui/qt_app.py`.
+- **Tests:** `tests/test_permeability_bb98.py` checks every option against
+  `tools/oda2d_compare.oda2d_reference`; there are also GUI tests in
+  `tests/gui_qt/test_qt_window.py`.
+- **Differences from the plan:**
+  - `scale_with="segment"|"trace"` was added to choose the length used by the
+    aperture laws and the amount of slip. The default is segment, as the power
+    law has always used.
+  - With a fitted λ, the threshold is tested on whole traces with polyline
+    length, which gives 0.083 intersections per line on Faults_LiDAR.
+  - The tkinter fallback GUI is unchanged and offers the original options only.
 
 Keep one function, `compute_permeability`. All new options default to "off",
 so today's numbers, the GUI and the tests are unchanged.
@@ -429,5 +446,7 @@ segments.
 
 ### Still open for Roberto
 
-None for stage one. The next stage is to implement §4 in `compute_permeability`
-and the GUI. That changes analysis code, so it needs Roberto's go-ahead.
+- **Q15 – length for the aperture laws and slip.** B&B98 scales slip with the
+  fracture length (slip = βr), but FracPaQPy has always scaled the power-law
+  aperture with the segment length. `scale_with` keeps "segment" as the
+  default for both; should slip (or both) default to "trace"?

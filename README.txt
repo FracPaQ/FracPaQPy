@@ -26,7 +26,10 @@ WHAT FRACPAQPY DOES
     truncated power-law via the powerlaw package — Alstott et al. 2014)
   - Fracture intensity and density (P20/P21 scan circle method following
     Mauldon et al. 2001)
-  - Permeability estimation (Oda 1986 crack tensor, parallel plate model)
+  - Permeability estimation (Oda 1986 crack tensor, parallel plate model),
+    with optional Brown & Bruhn (1998) extensions: tanh aperture-length law,
+    lambda fitted from F0 with a percolation threshold, matrix permeability,
+    and stress-dependent aperture (Walsh closure, shear dilation on slip)
   - Geomechanics (slip tendency and dilation tendency — Morris et al. 1996),
     as maps and as rose diagrams coloured by tendency
   - SVG import with Bezier curve and arc support, optional colour grouping
@@ -144,7 +147,10 @@ Then start it with any of:
             diagrams: petal length is the number of segments in the strike
             bin, petal colour is their mean tendency, on the same 0-1 colour
             scale as the maps.  Fluid flow has the Oda crack tensor and
-            permeability plots.
+            permeability plots, and the Brown & Bruhn (1998) options:
+            tanh aperture, fitted lambda with a percolation threshold,
+            matrix permeability, and stress-dependent aperture using the
+            Geomechanics stresses (in MPa) and a metres-per-map-unit factor.
   - Centre: each plot opens in its own tab with the matplotlib toolbar (zoom,
             pan) and "Save figure..." (PNG, TIFF or PDF, at the DPI set on
             the right).  Tick "Keep previous plots" to compare settings side
@@ -333,6 +339,23 @@ connectivity         1.0        Lambda, the Oda (1986) connectivity / finite-
                                 0 = disconnected network; 1 = infinitely long,
                                 fully connected fractures.
 
+compute_permeability() also takes (all off by default; see the docstring and
+docs/oda2d_comparison.md):
+  aperture_model="tanh", aperture_tanh=(c0, c1, c2)   t = c0 + c1 tanh(L/c2)
+  scale_with="segment"|"trace"     length used by the aperture laws and slip
+  connectivity="fit"               lambda = 12 (0.0162 + 0.0021 F0), max 1
+                                   (Brown & Bruhn 1998 eq. 8), F0 = sum L^2/A
+  connectivity_threshold=3.6       lambda = 0 when the mean number of
+                                   intersections per line (whole traces,
+                                   random-stick model) is below it; None = off
+  matrix_permeability=(kmax, kmin, azimuth)   added to the fracture tensor
+  stress=(sigma1, sigma2, azimuth) MPa, compressive positive
+  closure=True                     Walsh closure, sigma_e = t/6, a = t/3,
+                                   aperture floor 1e-6 m
+  slip=dict(C, D, mu, beta)        dilation where tau > mu sigma_n
+  slip_rule="variance"|"table1"    t = sqrt(t0^2 + 9 sigma^2) or t0 + 3 sigma
+  metres_per_unit                  required with closure / slip
+
 radius               None       Scan circle radius for P20/P21.  None = auto
                                 (median trace chord length).
 n_circles            None       Number of scan circles per axis.  When set,
@@ -401,7 +424,12 @@ analysis/geomechanics.py — Slip and dilation tendency
 analysis/permeability.py — Crack tensor and permeability
 ------------------------------------------------------
   PermeabilityResult       Dataclass: tensors and derived quantities
-  compute_permeability()   Oda (1986) crack tensor and permeability tensor
+  compute_permeability()   Oda (1986) crack tensor and permeability tensor,
+                           with the Brown & Bruhn (1998) options
+  intersections_per_line() Random-stick percolation parameter N<A_ex>/A
+  connections_per_line()   C_L from classified I-Y-X nodes
+  lambda_fit()             Brown & Bruhn (1998) eq. 8, x12
+  walsh_closure(), slip_aperture_variance()   stress-dependent aperture
 
 plotting/node_map.py — Trace and topology maps
 ------------------------------------------------------
@@ -475,8 +503,10 @@ PROJECT LAYOUT
   output/                    Example outputs of run_fracpaqpy.py
   docs/gui_screenshots/      Screenshots of the graphical interface
   tools/                     Helper scripts (GUI screenshots and icon)
-  Oda2d/                     Oda 2-D permeability code (Python and MATLAB),
-                             to be integrated into fracpaqpy
+  Oda2d/                     Brown & Bruhn (1998) Oda 2-D permeability code
+                             (fixed Python port and the MATLAB originals);
+                             integrated into analysis/permeability.py, see
+                             docs/oda2d_comparison.md
   Graph_Networks/            Graph-network analysis scripts and literature
   legacy/                    Earlier stand-alone scripts, kept for reference
 
@@ -511,6 +541,13 @@ Sanderson, D.J. and Nixon, C.W. (2015). The use of topology in fracture
 Oda, M. (1986). An equivalent continuum model for coupled stress and fluid
   flow analysis in jointed rock masses. Water Resources Research, 22(13),
   1845-1856.
+
+Brown, S.R. and Bruhn, R.L. (1998). Fluid permeability of deformable
+  fracture networks. Journal of Geophysical Research, 103(B2), 2489-2500.
+
+Balberg, I., Anderson, C.H., Alexander, S. and Wagner, N. (1984). Excluded
+  volume and its relation to the onset of percolation. Physical Review B,
+  30(7), 3933-3943.
 
 Morris, A., Ferrill, D.A. and Henderson, D.B. (1996). Slip-tendency analysis
   and fault reactivation. Geology, 24(3), 275-278.

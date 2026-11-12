@@ -3,6 +3,7 @@ reachable from the window, draws a figure (or a table), and the numbers it
 reports match the reference values in CLAUDE.md."""
 import os
 
+import numpy as np
 import pytest
 from PySide6.QtWidgets import QMessageBox
 
@@ -354,3 +355,70 @@ def test_no_unit_leaves_labels_alone():
     ax = s.run("trace_length_map", dict(DEFAULTS)).figure.axes[0]
     assert ax.get_xlabel() == "X"
     assert "Total trace length" in s.summary_values()
+
+
+# ---------------------------------------------- Brown & Bruhn (1998) options
+def test_flow_defaults_unchanged(loaded):
+    p = loaded.params()
+    assert p["connectivity_mode"] == "fixed" and p["aperture_mode"] == "constant"
+    assert not p["matrix_on"] and not p["closure_on"] and not p["slip_on"]
+    r = loaded.session.permeability(p)
+    assert r.K_max == pytest.approx(1.07e-12, rel=5e-3)
+    assert r.warnings == []
+
+
+def test_flow_widgets_enable(loaded):
+    w = loaded.widgets
+    assert not w["tanh_c1"].isEnabled() and not w["slip_C"].isEnabled()
+    w["aperture_mode"]["tanh"].setChecked(True)
+    w["slip_on"].setChecked(True)
+    try:
+        assert w["tanh_c1"].isEnabled() and w["slip_C"].isEnabled()
+        assert w["metres_per_unit"].isEnabled() and not loaded.unit_warning.isHidden()
+    finally:
+        w["aperture_mode"]["constant"].setChecked(True)
+        w["slip_on"].setChecked(False)
+    assert loaded.unit_warning.isHidden()
+
+
+def test_flow_fit_threshold(loaded):
+    p = loaded.params()
+    p["connectivity_mode"] = "fit"
+    out = loaded.session.run("perm_polar", p)
+    assert out.values["lambda"] == 0.0
+    assert out.values["Intersections per line"] < 3.6
+    assert out.values["Connections per line C_L"] > 0
+    assert "percolation threshold" in out.text
+    p["threshold_on"] = False
+    out = loaded.session.run("perm_polar", p)
+    assert out.values["lambda"] == pytest.approx(0.2006, abs=1e-4)
+
+
+def test_flow_stress_needs_metres(loaded):
+    p = loaded.params()
+    p.update(closure_on=True, sigma1=10.0, sigma2=2.0, theta=0.0, metres_per_unit="")
+    unit = loaded.session.unit
+    loaded.session.unit = ""
+    try:
+        with pytest.raises(controller.ParamError, match="Metres per map unit"):
+            loaded.session.run("perm_polar", p)
+        p["metres_per_unit"] = "1"
+        out = loaded.session.run("perm_polar", p)
+    finally:
+        loaded.session.unit = unit
+    assert "Units: 1 map unit = 1 m" in out.text
+    assert out.values["Mean aperture"] < 1e-3
+
+
+def test_flow_slip_and_matrix(loaded):
+    p = loaded.params()
+    p.update(slip_on=True, closure_on=True, sigma1=10.0, sigma2=2.0, theta=0.0,
+             metres_per_unit="1", matrix_on=True, matrix_kmax="1e-13",
+             matrix_kmin="1e-14", matrix_azimuth=60.0)
+    out = loaded.session.run("perm_polar", p)
+    assert out.values["Segments slipping"] > 0
+    r = loaded.session.permeability(p)
+    np.testing.assert_allclose(np.linalg.eigvalsh(r.K_matrix), [1e-14, 1e-13])
+    p["slip_D"] = "3.5"
+    with pytest.raises(controller.ParamError, match="between 2 and 3"):
+        loaded.session.run("perm_polar", p)

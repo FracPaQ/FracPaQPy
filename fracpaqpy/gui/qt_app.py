@@ -661,31 +661,106 @@ class FracPaQWindow(QMainWindow):
         self._plots(f, gid, ["angle_hist", "rose", "crossplot"])
 
     def _page_flow(self, pl, gid):
-        f = self._box(pl, "Aperture", "Oda (1986) crack tensor with parallel-plate flow.")
+        w = self.widgets
+        f = self._box(pl, "Aperture", "Oda (1986) crack tensor with parallel-plate flow. "
+                                      "Apertures in map units, or in metres when the "
+                                      "aperture is stress dependent.")
         modes = self._radios("aperture_mode", [("constant", "constant"),
-                                               ("power_law", "scaled with length")])
+                                               ("power_law", "power law"),
+                                               ("tanh", "tanh")])
         f.addRow("Mode", modes)
-        f.addRow("Aperture", self._number("aperture", "Constant aperture, map units"))
+        f.addRow("Aperture", self._number("aperture", "Constant aperture"))
         f.addRow("Factor", self._number("aperture_factor",
                                         "aperture = factor x length ^ exponent"))
         f.addRow("Exponent", self._number("aperture_exponent",
                                           "aperture = factor x length ^ exponent",
                                           positive=False))
+        tanh_tip = ("aperture = c0 + c1 tanh(length / c2) (Brown & Bruhn 1998): linear "
+                    "for short fractures, tending to c0 + c1 for long ones")
+        f.addRow("tanh c0", self._number("tanh_c0", tanh_tip))
+        f.addRow("tanh c1", self._number("tanh_c1", tanh_tip))
+        f.addRow("tanh c2", self._number("tanh_c2", tanh_tip))
+        f.addRow("Length used", self._radios("scale_with", [("segment", "segment"),
+                                                            ("trace", "whole trace")]))
+        w["scale_with"]["segment"].setToolTip(
+            "Length that sets the aperture (power law, tanh) and the amount of slip")
+
+        f = self._box(pl, "Connectivity (lambda)",
+                      "K = (lambda/12)(tr(P) I - P). Fixed lambda in 0-1, or fitted from "
+                      "F0 = tr(F2) (Brown & Bruhn 1998, eq. 8), set to 0 below the "
+                      "percolation threshold of intersections per line (whole traces).")
+        f.addRow("Lambda", self._radios("connectivity_mode", [("fixed", "fixed"),
+                                                              ("fit", "fit from F0")]))
         conn = self._dspin("connectivity", 0.0, 1.0, 3, 0.05)
         conn.setToolTip("Lambda scales the crack-tensor permeability down for finite, "
                         "partly connected fractures:\nK = (lambda/12)(tr(P) I - P). "
                         "0 = disconnected network (no flow); 1 = infinitely long, fully "
                         "connected fractures.")
-        f.addRow("Connectivity (lambda, 0-1)", conn)
-        buttons = self.widgets["aperture_mode"]
+        f.addRow("Fixed lambda (0-1)", conn)
+        f.addRow(self._check("threshold_on", "Percolation threshold (lambda = 0 below it)"))
+        f.addRow("Intersections per line", self._number(
+            "threshold", "Critical mean number of intersections per line for random "
+                         "sticks, about 3.6 (Balberg et al. 1984)"))
+
+        f = self._box(pl, "Matrix permeability",
+                      "Unticked: impermeable host rock. Same units as K; added to the "
+                      "fracture tensor.")
+        f.addRow(self._check("matrix_on", "Add matrix permeability"))
+        f.addRow("k max", self._number("matrix_kmax"))
+        f.addRow("k min", self._number("matrix_kmin"))
+        f.addRow("k max azimuth", self._dspin("matrix_azimuth", 0.0, 180.0, 1, 5.0,
+                                              suffix=" deg from N"))
+
+        f = self._box(pl, "Stress-dependent aperture",
+                      "Brown & Bruhn (1998). Sigma 1, sigma 2 and the sigma 1 azimuth are "
+                      "those of the Geomechanics group, in MPa. Lengths are converted to "
+                      "metres; apertures are then in metres and K in m\u00b2.")
+        f.addRow(self._check("closure_on", "Closure under normal stress (Walsh)"))
+        f.addRow(self._check("slip_on", "Dilation of slipping fractures (tau > mu sigma n)"))
+        f.addRow("C", self._number("slip_C", "Roughness scale factor (Brown 1995)"))
+        f.addRow("D", self._number("slip_D", "Fractal dimension of the surface, 2-3"))
+        f.addRow("mu", self._number("slip_mu", "Friction coefficient"))
+        f.addRow("beta", self._number("slip_beta", "Slip as a fraction of fracture length"))
+        f.addRow("Slipped aperture", self._radios("slip_rule", [
+            ("variance", "variances add"), ("table1", "t0 + 3 sigma (B&B98)")]))
+        mpu = self._number("metres_per_unit", "Blank: taken from the length unit on the "
+                                              "Data tab (mm, cm, m or km)")
+        mpu.setPlaceholderText("from the length unit")
+        f.addRow("Metres per map unit", mpu)
+        self.unit_warning = QLabel()
+        self.unit_warning.setWordWrap(True)
+        self.unit_warning.setStyleSheet("color: #b35900;")
+        f.addRow(self.unit_warning)
 
         def sync():
-            const = buttons["constant"].isChecked()
-            self.widgets["aperture"].setEnabled(const)
-            self.widgets["aperture_factor"].setEnabled(not const)
-            self.widgets["aperture_exponent"].setEnabled(not const)
-        for b in buttons.values():
-            b.toggled.connect(sync)
+            mode = next(v for v, b in w["aperture_mode"].items() if b.isChecked())
+            w["aperture"].setEnabled(mode == "constant")
+            w["aperture_factor"].setEnabled(mode == "power_law")
+            w["aperture_exponent"].setEnabled(mode == "power_law")
+            for k in ("tanh_c0", "tanh_c1", "tanh_c2"):
+                w[k].setEnabled(mode == "tanh")
+            fit = w["connectivity_mode"]["fit"].isChecked()
+            w["connectivity"].setEnabled(not fit)
+            w["threshold_on"].setEnabled(fit)
+            w["threshold"].setEnabled(fit and w["threshold_on"].isChecked())
+            for k in ("matrix_kmax", "matrix_kmin", "matrix_azimuth"):
+                w[k].setEnabled(w["matrix_on"].isChecked())
+            slip = w["slip_on"].isChecked()
+            for k in ("slip_C", "slip_D", "slip_mu", "slip_beta"):
+                w[k].setEnabled(slip)
+            for b in w["slip_rule"].values():
+                b.setEnabled(slip)
+            stress = slip or w["closure_on"].isChecked()
+            w["metres_per_unit"].setEnabled(stress)
+            self.unit_warning.setVisible(stress)
+            self.unit_warning.setText(
+                "Warning: stresses are read in MPa and lengths converted with the "
+                "metres per map unit; check both before trusting K.")
+        for key in ("aperture_mode", "connectivity_mode"):
+            for b in w[key].values():
+                b.toggled.connect(sync)
+        for key in ("threshold_on", "matrix_on", "closure_on", "slip_on"):
+            w[key].toggled.connect(sync)
         sync()
         f = self._box(pl, "Plots")
         self._plots(f, gid, ["perm_polar", "fabric_polar", "perm_summary"])
