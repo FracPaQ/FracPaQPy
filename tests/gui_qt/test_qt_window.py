@@ -312,3 +312,45 @@ def test_node_map_legend_outside_axes(loaded):
     axbox = ax.get_window_extent()
     assert leg.x0 >= axbox.x1                                # right of the map
     assert leg.x1 <= fig.bbox.x1 + 1                         # inside the figure
+
+
+# ------------------------------------------------------------------ units
+def test_unit_labels_axes_colour_bars_and_stats(window):
+    import os
+    from tests.gui_qt.conftest import DATA
+    unit = window.widgets["unit"]
+    assert unit.currentData() == "" and window.params()["unit"] == ""
+    unit.setCurrentIndex(unit.findData("km"))
+    assert "km per pixel" in window.scale_label.text()
+    window.load(os.path.abspath(DATA))
+    window.wait_idle()
+    assert window.last_error is None
+    ax = window.plot_tabs["trace_map"].figure.axes[0]
+    assert ax.get_xlabel() == "x [km]" and ax.get_ylabel() == "y [km]"
+    names = [window.stats_table.item(r, 0).text() for r in range(window.stats_table.rowCount())]
+    assert "Total trace length [km]" in names and "Domain area [km²]" in names
+
+    for aid, expected in (("trace_length_map", {"X [km]", "Trace length [km]"}),
+                          ("p21", {"X [km]", "Intensity P21 [km⁻¹]"}),
+                          ("p20", {"Density P20 [km⁻²]"}),
+                          ("segment_length_hist", {"Segment length [km]"})):
+        window.plot_buttons[aid].click()
+        window.wait_idle()
+        labels = {ax.get_xlabel() for ax in window.plot_tabs[aid].figure.axes}
+        assert expected <= labels, (aid, labels)
+
+    # Changing the unit reloads, so the statistics follow it.
+    unit.setCurrentIndex(unit.findData("mm"))
+    window.wait_idle()
+    names = [window.stats_table.item(r, 0).text() for r in range(window.stats_table.rowCount())]
+    assert "Total trace length [mm]" in names
+
+
+def test_no_unit_leaves_labels_alone():
+    from fracpaqpy.gui.controller import DEFAULTS, Session
+    from tests.gui_qt.conftest import DATA
+    s = Session()
+    s.load(DATA, dict(DEFAULTS))
+    ax = s.run("trace_length_map", dict(DEFAULTS)).figure.axes[0]
+    assert ax.get_xlabel() == "X"
+    assert "Total trace length" in s.summary_values()

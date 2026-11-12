@@ -48,7 +48,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QC
 # (the controller builds plain Figure objects, never pyplot figures).
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 
-from .controller import ACTIONS_BY_ID, DEFAULTS, TABS, ParamError, Session
+from .controller import ACTIONS_BY_ID, DEFAULTS, TABS, UNIT_NAMES, UNITS, ParamError, Session
 # Import the analysis and plotting modules here, in the main thread, rather
 # than for the first time inside a worker thread.
 from .. import plotting  # noqa: F401
@@ -261,7 +261,8 @@ class FracPaQWindow(QMainWindow):
         self.browse_btn.clicked.connect(self.browse)
         form.addWidget(self.browse_btn, 1, 2)
 
-        form.addWidget(QLabel("Scaling\n(units per pixel)"), 2, 0, 1, 2)
+        self.scale_label = QLabel("Scaling\n(units per pixel)")
+        form.addWidget(self.scale_label, 2, 0, 1, 2)
         scale = QLineEdit(DEFAULTS["scale"])
         v = QDoubleValidator(0.0, 1e12, 12, scale)
         v.setNotation(QDoubleValidator.ScientificNotation)
@@ -272,6 +273,19 @@ class FracPaQWindow(QMainWindow):
         self.widgets["scale"] = scale
         form.addWidget(scale, 2, 2)
 
+        form.addWidget(QLabel("Unit"), 3, 0, 1, 2)
+        unit = QComboBox()
+        for u in UNITS:
+            unit.addItem(u or "none", u)
+            unit.setItemData(unit.count() - 1, UNIT_NAMES[u], Qt.ToolTipRole)
+        unit.setCurrentIndex(UNITS.index(DEFAULTS["unit"]))
+        unit.setToolTip("The length unit of the coordinates after scaling. It labels the "
+                        "plot axes,\ncolour bars and statistics (e.g. x [km], P21 [km\u207b\u00b9]); "
+                        "nothing is converted.")
+        unit.currentIndexChanged.connect(self._unit_changed)
+        self.widgets["unit"] = unit
+        form.addWidget(unit, 3, 2)
+
         north = QCheckBox("Y axis points north\n(geographic coordinates)")
         north.setToolTip("Unticked: image/SVG coordinates, y increasing downwards "
                          "(the y axis of maps is flipped).\nTicked: map coordinates, "
@@ -279,13 +293,13 @@ class FracPaQWindow(QMainWindow):
         north.setChecked(DEFAULTS["y_is_north"])
         north.toggled.connect(lambda _: self._reload_if_changed())
         self.widgets["y_is_north"] = north
-        form.addWidget(north, 3, 0, 1, 2)
+        form.addWidget(north, 4, 0, 1, 2)
         self.preview_btn = QPushButton("Preview")
         self.preview_btn.setMinimumHeight(44)
         self.preview_btn.setToolTip("Show the trace map")
         self.preview_btn.clicked.connect(lambda: self.run_actions(["trace_map"]))
         self.needs_data.append(self.preview_btn)
-        form.addWidget(self.preview_btn, 3, 2)
+        form.addWidget(self.preview_btn, 4, 2)
         form.setColumnStretch(1, 1)
         lay.addWidget(box)
 
@@ -722,6 +736,8 @@ class FracPaQWindow(QMainWindow):
                 out[key] = next((v for v, b in w.items() if b.isChecked()), DEFAULTS[key])
             elif isinstance(w, QCheckBox):
                 out[key] = w.isChecked()
+            elif isinstance(w, QComboBox):
+                out[key] = w.currentData()
             elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
                 v = w.value()
                 out[key] = "" if (w.specialValueText() and v == w.minimum()) else v
@@ -825,14 +841,23 @@ class FracPaQWindow(QMainWindow):
         if path:
             self.load(path)
 
+    @staticmethod
+    def _load_key(p):
+        return (str(p["scale"]).strip(), bool(p["y_is_north"]), p["unit"])
+
+    def _unit_changed(self):
+        u = self.widgets["unit"].currentData()
+        self.scale_label.setText(f"Scaling\n({u or 'units'} per pixel)")
+        self._reload_if_changed()
+
     def _reload_if_changed(self):
         if not self.session.loaded or self.busy:
             return
         p = self.params()
-        key = (str(p["scale"]).strip(), bool(p["y_is_north"]))
+        key = self._load_key(p)
         if key != getattr(self, "_loaded_with", key):
-            self.write_log("Coordinates changed: reloading the file. Plots already open "
-                           "were drawn with the previous settings.", header=None)
+            self.write_log("Coordinates or unit changed: reloading the file. Plots already "
+                           "open were drawn with the previous settings.", header=None)
             self.load(self.session.path)
 
     def load(self, path):
@@ -845,7 +870,7 @@ class FracPaQWindow(QMainWindow):
 
         def done(result):
             summary, values = result
-            self._loaded_with = (str(params["scale"]).strip(), bool(params["y_is_north"]))
+            self._loaded_with = self._load_key(params)
             self.path_edit.setText(os.path.basename(path))
             self.path_edit.setToolTip(path)
             self._show_stats(values)

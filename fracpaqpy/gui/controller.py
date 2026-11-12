@@ -103,6 +103,7 @@ ACTIONS_BY_ID = {a.id: a for a in ACTIONS}
 # Default parameter values (strings as typed in the GUI) -------------------------
 DEFAULTS = {
     "scale": "1.0",
+    "unit": "",
     "y_is_north": False,
     "hist_bins": "20",
     "angle_bins": "18",
@@ -129,6 +130,41 @@ DEFAULTS = {
     "connectivity": "1.0",
     "dpi": "300",
 }
+
+
+# Length units ----------------------------------------------------------------------
+# The unit the coordinates are in after scaling. It only labels plots and tables;
+# nothing is converted. "" means unspecified (no unit shown).
+UNITS = ["", "px", "mm", "cm", "m", "km"]
+UNIT_NAMES = {"": "(none)", "px": "pixels (px)", "mm": "millimetres (mm)",
+              "cm": "centimetres (cm)", "m": "metres (m)", "km": "kilometres (km)"}
+
+# Axis and colour-bar labels that carry a length dimension, and its power:
+# 1 for lengths and coordinates, -1 for intensity P21, -2 for density P20.
+_DIMENSIONED_LABELS = {
+    "x": 1, "y": 1, "X": 1, "Y": 1,
+    "Length": 1, "Trace length": 1, "Segment length": 1, "$x_{min}$": 1,
+    "Intensity P21": -1, "Density P20": -2,
+}
+
+
+def unit_suffix(unit, power=1):
+    """' [km]', ' [km\u207b\u00b9]' etc., or '' when no unit is set."""
+    if not unit:
+        return ""
+    sup = {1: "", 2: "\u00b2", -1: "\u207b\u00b9", -2: "\u207b\u00b2"}[power]
+    return f" [{unit}{sup}]"
+
+
+def label_units(fig, unit):
+    """Append the length unit to every dimensioned axis and colour-bar label."""
+    if fig is None or not unit:
+        return
+    for ax in fig.axes:
+        for get, set_ in ((ax.get_xlabel, ax.set_xlabel), (ax.get_ylabel, ax.set_ylabel)):
+            power = _DIMENSIONED_LABELS.get(get())
+            if power is not None:
+                set_(get() + unit_suffix(unit, power))
 
 
 # Parameter parsing ----------------------------------------------------------------
@@ -183,6 +219,7 @@ def _choice(params, key, options):
 class Session:
     network: object = None
     path: str | None = None
+    unit: str = ""
     _cache: dict = field(default_factory=dict)
 
     # ---------------------------------------------------------------- loading
@@ -204,6 +241,7 @@ class Session:
             raise ParamError("No fracture traces were found in that file.")
         self.network = network
         self.path = path
+        self.unit = _choice(params, "unit", UNITS)
         self._cache = {}
         return self.summary_text()
 
@@ -231,14 +269,17 @@ class Session:
         net = self._require()
         tl, sl, sa = self.trace_lengths(), self.segment_lengths(), self.segment_angles()
         from ..core.geometry import circular_mean
+        u, u2 = unit_suffix(self.unit), unit_suffix(self.unit, 2)
         values = {"Traces": net.n_traces, "Segments": net.n_segments}
         if net.domain_area is not None:
-            values["Domain area"] = net.domain_area
+            values["Domain area" + u2] = net.domain_area
         values.update({
-            "Trace length min": tl.min(), "Trace length median": float(np.median(tl)),
-            "Trace length max": tl.max(), "Total trace length": tl.sum(),
-            "Segment length min": sl.min(), "Segment length median": float(np.median(sl)),
-            "Segment length max": sl.max(),
+            "Trace length min" + u: tl.min(),
+            "Trace length median" + u: float(np.median(tl)),
+            "Trace length max" + u: tl.max(), "Total trace length" + u: tl.sum(),
+            "Segment length min" + u: sl.min(),
+            "Segment length median" + u: float(np.median(sl)),
+            "Segment length max" + u: sl.max(),
             "Mean strike (deg)": circular_mean(sa, weights=sl),
         })
         return values
@@ -248,15 +289,18 @@ class Session:
         tl, sl, sa = self.trace_lengths(), self.segment_lengths(), self.segment_angles()
         from ..core.geometry import circular_mean
         b = net.domain_bounds
+        u = f" {self.unit}" if self.unit else ""
+        u2 = f"{u}\u00b2" if u else ""
         lines = [
             f"File: {os.path.basename(self.path) if self.path else '(none)'}",
             f"Traces: {net.n_traces}    Segments: {net.n_segments}",
-            f"Domain: x {b[0]:.4g} to {b[1]:.4g}, y {b[2]:.4g} to {b[3]:.4g};"
-            f"  area {net.domain_area:.4g}" if b else "Domain: (unknown)",
-            f"Trace length: min {tl.min():.4g}, median {np.median(tl):.4g}, "
-            f"max {tl.max():.4g}, total {tl.sum():.4g}",
-            f"Segment length: min {sl.min():.4g}, median {np.median(sl):.4g}, "
-            f"max {sl.max():.4g}",
+            f"Domain: x {b[0]:.4g} to {b[1]:.4g}, y {b[2]:.4g} to {b[3]:.4g}{u};"
+            f"  area {net.domain_area:.4g}{u2}"
+            if b else "Domain: (unknown)",
+            f"Trace length{unit_suffix(self.unit)}: min {tl.min():.4g}, "
+            f"median {np.median(tl):.4g}, max {tl.max():.4g}, total {tl.sum():.4g}",
+            f"Segment length{unit_suffix(self.unit)}: min {sl.min():.4g}, "
+            f"median {np.median(sl):.4g}, max {sl.max():.4g}",
             f"Mean strike (length-weighted): {circular_mean(sa, weights=sl):.1f} deg",
         ]
         return "\n".join(lines)
@@ -267,7 +311,9 @@ class Session:
         if action is None:
             raise ParamError(f"Unknown action {action_id!r}.")
         self._require()
-        return getattr(self, action.method)(params)
+        out = getattr(self, action.method)(params)
+        label_units(out.figure, self.unit)
+        return out
 
     # --------------------------------------------------------- cached analyses
     def _cached(self, name, key, compute):
@@ -605,14 +651,15 @@ class Session:
                 f"P21 range: {np.nanmin(s.P21):.4g} to {np.nanmax(s.P21):.4g}\n"
                 f"P20 range: {np.nanmin(s.P20):.4g} to {np.nanmax(s.P20):.4g}")
 
-    @staticmethod
-    def _scan_values(s):
-        return {"Scan radius": s.radius, "Grid nx": len(s.x_centres),
+    def _scan_values(self, s):
+        u = self.unit
+        r, p21, p20 = unit_suffix(u), unit_suffix(u, -1), unit_suffix(u, -2)
+        return {"Scan radius" + r: s.radius, "Grid nx": len(s.x_centres),
                 "Grid ny": len(s.y_centres),
-                "P21 min": np.nanmin(s.P21), "P21 max": np.nanmax(s.P21),
-                "P21 mean": np.nanmean(s.P21),
-                "P20 min": np.nanmin(s.P20), "P20 max": np.nanmax(s.P20),
-                "P20 mean": np.nanmean(s.P20)}
+                "P21 min" + p21: np.nanmin(s.P21), "P21 max" + p21: np.nanmax(s.P21),
+                "P21 mean" + p21: np.nanmean(s.P21),
+                "P20 min" + p20: np.nanmin(s.P20), "P20 max" + p20: np.nanmax(s.P20),
+                "P20 mean" + p20: np.nanmean(s.P20)}
 
     def _p21(self, params):
         from ..plotting.maps import plot_intensity_map
