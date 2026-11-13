@@ -117,7 +117,7 @@ To use the Jupyter notebook workflow, also install:
   pip install notebook
 
 
-QUICK START — GRAPHICAL INTERFACE
+USING THE GRAPHICAL INTERFACE
 ================================================================================
 
 FracPaQPy has a desktop window laid out like the MATLAB FracPaQ GUI.  It uses
@@ -125,55 +125,152 @@ Qt (PySide6, LGPL), an optional extra:
 
   pip install -e ".[gui]"
 
-Then start it with any of:
+Start it with any of:
 
   python run_gui.py  [optional node or SVG file]
   python -m fracpaqpy.gui
   fracpaqpy-gui                    (after installation)
 
-  - Left:   Browse... for a node file (.txt) or SVG file, set the scaling,
-            the length unit (px, mm, cm, m or km) and the y-axis convention.
-            Loading a file draws its trace map straight away.  Changing the
-            scaling, unit or y-axis convention reloads the file.
-            The unit only labels plots and tables, e.g. x [km], P21 [km^-1];
-            nothing is converted. "Statistics for selected file" lists the
-            trace and segment numbers and their lengths.
-  - Right:  pick an analysis group (Maps, Lengths, Angles, Network,
-            Geomechanics, Fluid flow), set its parameters, then press a
-            plot's "Plot" button, or tick several plots and press Run.
-            Network includes intensity P21 and density P20, so connectivity
-            can be compared with fracture intensity and density.
-            Geomechanics has slip and dilation tendency maps and rose
-            diagrams: petal length is the number of segments in the strike
-            bin, petal colour is their mean tendency, on the same 0-1 colour
-            scale as the maps.  Fluid flow has the Oda crack tensor and
-            permeability plots, and the Brown & Bruhn (1998) options:
-            tanh aperture, fitted lambda with a percolation threshold,
-            matrix permeability, and stress-dependent aperture using the
-            Geomechanics stresses (in MPa) and a metres-per-map-unit factor.
-  - Centre: each plot opens in its own tab with the matplotlib toolbar (zoom,
-            pan) and "Save figure..." (PNG, TIFF or PDF, at the DPI set on
-            the right).  Tick "Keep previous plots" to compare settings side
-            by side instead of replacing a plot's tab.  Under
-            the plots, "Results" tabulates the key numbers (node counts,
-            connectivity, MLE fit, P21/P20, permeability) and "Log" keeps the
-            full text output.
-  - File menu: save the open plots or run every plot into a folder named
-            after the "Filename tag for this run", save lengths, the results
-            table (CSV) and the log; convert SVG to node files.
+If PySide6 is not installed, the same commands open a simpler tkinter window
+(fracpaqpy/gui/app.py).  It offers the original analyses, but not the newer
+permeability options described under PERMEABILITY below.
 
-Input checks: the window refuses values that make no physical sense and
-says why in a dialog.  For example, both principal stresses must be positive
-(compressive; tensile stresses are not allowed), sigma 1 must be >= sigma 2,
-and the connectivity factor lambda must be between 0 and 1.  Other errors are
-written to the Log with the full Python traceback.
+The window
+----------
 
-Long analyses (MLE fitting, node classification, graphs, scan circles) run in
-the background, so the window stays responsive; they are marked "(slow)".
+  - Left:   the input file, its settings and "Statistics for selected file"
+            (numbers of traces and segments, domain area, lengths, mean
+            strike).
+  - Centre: one tab per plot, with the matplotlib toolbar (zoom, pan) and
+            "Save figure...".  Under the plots, "Results" tabulates the key
+            numbers and "Log" keeps the full text output.
+  - Right:  one button per analysis group (Maps, Lengths, Angles, Network,
+            Geomechanics, Fluid flow).  Each group shows its parameters and
+            its plots.  Under the groups are the filename tag, the
+            resolution and the format for saved figures, and Run / Exit.
 
-If PySide6 is not installed, the same commands open the simpler tkinter
-window (fracpaqpy/gui/app.py).  Both windows use fracpaqpy/gui/controller.py,
-which can also be scripted directly:
+Step by step
+------------
+
+  1. Load a file.  Press Browse... (or File > Open) and choose a node file
+     (.txt) or an SVG file; tick the matching "Input file type".  The trace
+     map is drawn straight away and the statistics panel filled in.
+
+  2. Check the file settings, on the left:
+       Scaling        units per pixel, applied to all coordinates on load
+                      (1.0 = no scaling).
+       Unit           the length unit after scaling: px, mm, cm, m or km.  It
+                      labels plots and tables (e.g. x [km], P21 [km^-1]) and
+                      is used as "metres per map unit" by the stress-dependent
+                      permeability options; nothing else is converted.
+       Y axis points north
+                      untick for screen/image coordinates (Y increases
+                      downward, as in MATLAB FracPaQ); tick for geographic
+                      coordinates.  Maps are drawn the same way up as the
+                      data.
+     Changing any of them reloads the file.  Preview redraws the trace map.
+
+  3. Pick an analysis group on the right and set its parameters:
+       Maps           trace maps coloured by trace length, segment length or
+                      strike.
+       Lengths        trace and segment length histograms, log-log plot, and
+                      maximum-likelihood fits (power law against lognormal,
+                      exponential and truncated power law; Alstott et al.
+                      2014): CCDF, PDF and xmin diagnostics.
+       Angles         strike histogram, rose diagram (standard or equal-area),
+                      strike vs length.
+       Network        I/Y/X node map and ternary plot (snap radius, boundary
+                      censoring); intensity P21 and density P20 from scan
+                      circles (radius and circles per axis, blank = automatic);
+                      primal and dual graphs and topology metrics.
+       Geomechanics   sigma 1, sigma 2 and the sigma 1 azimuth (degrees from
+                      North); slip and dilation tendency maps and roses.  The
+                      same stresses, read in MPa, are used by the Fluid flow
+                      group when the aperture is stress dependent.
+       Fluid flow     aperture, connectivity lambda, matrix permeability and
+                      stress-dependent aperture; fabric tensor and
+                      permeability polar plots.  See "The Fluid flow group"
+                      below.
+
+  4. Draw plots.  Press a plot's "Plot" button, or tick several plots (in any
+     groups; "Tick all" / "Untick all" per group) and press Run.  Each plot
+     opens in its own tab.  Tick "Keep previous plots" to keep the earlier
+     tab when you redraw a plot with other settings, to compare them side by
+     side.  Plots marked "(slow)" (MLE fits, node classification, graphs,
+     scan circles) run in the background; the window stays responsive.
+
+  5. Read the numbers.  The Results tab lists, for each analysis, the key
+     values (node counts, CI/CY/CX, MLE fit, P21/P20, permeability, ...);
+     the Log tab has the full text, including any warnings.
+
+  6. Save.  "Save figure..." on a plot tab, or the File menu:
+       Save current figure / Save open plots to folder
+       Run every plot and save to folder   all plots of the ticked groups,
+                                           in a folder named after the
+                                           "Filename tag for this run"
+       Save trace and segment lengths, Save results table (CSV), Save log
+       Convert SVG to node file
+     Figures are saved as PNG, TIFF or PDF at the resolution set on the
+     right.  Some groups have extra buttons (save fit report, P21/P20 grids,
+     graph metrics file).
+
+The Fluid flow group
+--------------------
+
+  Aperture
+    Mode               constant, power law (factor x length ^ exponent) or
+                       tanh (c0 + c1 tanh(length / c2), Brown & Bruhn 1998).
+    Length used        segment (default) or whole trace: the length that sets
+                       the power-law and tanh apertures and the amount of slip.
+  Connectivity (lambda)
+    Lambda             fixed (0-1), or "fit from F0" (Brown & Bruhn 1998,
+                       eq. 8).
+    Percolation threshold
+                       with the fit: lambda = 0 when the mean number of
+                       intersections per line is below this value (default
+                       3.6).  Untick to use the fit without a threshold.
+  Matrix permeability
+    Unticked           impermeable host rock (default).
+    Ticked             k max, k min and the azimuth of k max, added to the
+                       fracture permeability (same units as K).
+  Stress-dependent aperture
+    Closure            Walsh closure of each fracture under its normal stress.
+    Dilation           extra aperture on fractures that slip (shear stress >
+                       friction x normal stress); C, D, mu and beta as in
+                       Brown & Bruhn (1998, Table 1); "variances add"
+                       (default) or "t0 + 3 sigma" for the slipped aperture.
+    Metres per map unit
+                       blank = taken from the Unit setting (mm, cm, m or km);
+                       required if the unit is px or not set.
+    Stresses           sigma 1, sigma 2 and azimuth from the Geomechanics
+                       group, in MPa.  An orange warning reminds you of both
+                       unit assumptions whenever closure or dilation is on.
+  Plots                permeability (polar), fabric tensor (polar), and both
+                       side by side.
+
+  Results: K_max, K_min, anisotropy, K_max azimuth (degrees from North),
+  tr(F2) and lambda; with a fitted lambda also the intersections per line
+  and the observed connections per line C_L; with stress also the mean
+  aperture and the number of segments slipping.  Warnings (fit outside its
+  data range, network below the percolation threshold, C_L disagreeing with
+  the random-network estimate, units) appear in the Log.
+
+Input checks
+------------
+
+The window refuses values that make no physical sense and says why in a
+dialog.  For example: both principal stresses must be positive (compressive;
+tensile stresses are not allowed) and sigma 1 >= sigma 2; lambda must be
+between 0 and 1; the fractal dimension D must be between 2 and 3; beta must
+be in (0, 1]; matrix k max must be >= k min; metres per map unit is required
+for stress-dependent aperture.  Other errors are written to the Log with the
+full Python traceback.
+
+Scripting the window's controller
+---------------------------------
+
+Both windows use fracpaqpy/gui/controller.py, which can be scripted directly
+with the same parameter names as the window:
 
   from fracpaqpy.gui.controller import Session, DEFAULTS
   params = dict(DEFAULTS, unit="m")
@@ -181,6 +278,9 @@ which can also be scripted directly:
   s.load("input/Faults_LiDAR.txt", params)
   out = s.run("node_map", params)        # out.figure, out.text, out.values
   s.run_all("output/Run1", params, fmt="pdf")
+
+  params.update(closure_on=True, slip_on=True, sigma1=10.0, sigma2=2.0)
+  print(s.run("perm_polar", params).text)
 
 Screenshots of the window are in docs/gui_screenshots/ (regenerate them with
 python tools/gui_screenshots.py).
@@ -251,16 +351,12 @@ INPUT FORMATS
 FracPaQ node file (.txt)
 ------------------------
 
-Tab-delimited text file.  Each trace is a sequence of (x, y) coordinate pairs,
-one per line.  Traces are separated by a pair of NaN values.  Example:
+Text file with one trace per line: the x y coordinates of its nodes, in
+order, separated by tabs or spaces (x1 y1 x2 y2 ...).  Lines with fewer than
+two nodes are skipped.  Example (two traces, of three and two nodes):
 
-  100.0    200.0
-  110.5    215.3
-  125.0    230.0
-  NaN      NaN
-  300.0    400.0
-  310.0    420.0
-  NaN      NaN
+  100.0    200.0    110.5    215.3    125.0    230.0
+  300.0    400.0    310.0    420.0
 
 Coordinates are normalised to a (0, 0) origin on load (minimum x and y
 subtracted from all values).
@@ -339,22 +435,8 @@ connectivity         1.0        Lambda, the Oda (1986) connectivity / finite-
                                 0 = disconnected network; 1 = infinitely long,
                                 fully connected fractures.
 
-compute_permeability() also takes (all off by default; see the docstring and
-docs/oda2d_comparison.md):
-  aperture_model="tanh", aperture_tanh=(c0, c1, c2)   t = c0 + c1 tanh(L/c2)
-  scale_with="segment"|"trace"     length used by the aperture laws and slip
-  connectivity="fit"               lambda = 12 (0.0162 + 0.0021 F0), max 1
-                                   (Brown & Bruhn 1998 eq. 8), F0 = sum L^2/A
-  connectivity_threshold=3.6       lambda = 0 when the mean number of
-                                   intersections per line (whole traces,
-                                   random-stick model) is below it; None = off
-  matrix_permeability=(kmax, kmin, azimuth)   added to the fracture tensor
-  stress=(sigma1, sigma2, azimuth) MPa, compressive positive
-  closure=True                     Walsh closure, sigma_e = t/6, a = t/3,
-                                   aperture floor 1e-6 m
-  slip=dict(C, D, mu, beta)        dilation where tau > mu sigma_n
-  slip_rule="variance"|"table1"    t = sqrt(t0^2 + 9 sigma^2) or t0 + 3 sigma
-  metres_per_unit                  required with closure / slip
+                                compute_permeability() also takes the Brown &
+                                Bruhn (1998) options: see PERMEABILITY below.
 
 radius               None       Scan circle radius for P20/P21.  None = auto
                                 (median trace chord length).
@@ -364,6 +446,165 @@ n_circles            None       Number of scan circles per axis.  When set,
 unit (GUI only)      none       Length unit of the coordinates after scaling
                                 (px, mm, cm, m or km).  Labels plots and tables
                                 only; no conversion is applied.
+
+
+PERMEABILITY
+================================================================================
+
+The model
+---------
+
+FracPaQPy estimates a 2-D permeability tensor from the fracture map with
+Oda's (1986) crack tensor and the parallel-plate (cubic) law:
+
+  F2 = (1/A) sum L^2 n n          fabric tensor (dimensionless)
+  P  = (1/A) sum t^3 L n n        crack tensor
+  K  = (lambda/12) (tr(P) I - P) + K_matrix
+
+where L is the segment length, t its aperture, n the unit pole to the
+segment, and A the map area (the bounding box of the traces).  The sums run
+over segments.  lambda (0-1) is Oda's connectivity factor; the 1/12 of the
+cubic law is kept separate, so lambda = 1 means infinitely long, fully
+connected fractures and lambda = 0 a disconnected network.
+
+K_max lies along the dominant fracture strike (flow runs along the
+fractures); the fabric tensor F2 peaks perpendicular to it, along the poles.
+Results give K_max, K_min, their ratio, the K_max azimuth (degrees from
+North) and polar plots of K and F2.
+
+With the default settings (constant aperture 1e-3 map units, lambda = 1, no
+matrix, no stress) the results are those of earlier FracPaQPy versions; on
+tests/data/Faults_LiDAR.txt: K_max 1.07e-12, K_min 9.60e-14, anisotropy
+11.2, K_max azimuth 22.4 deg, tr(F2) 0.247.
+
+Options after Brown & Bruhn (1998)
+----------------------------------
+
+All are off by default.  They integrate the Oda2d code of Brown & Bruhn
+(1998), kept in legacy/Oda2d/; docs/oda2d_comparison.md compares the two
+codes and records every scientific decision behind these options.
+
+  Aperture from length (tanh)
+      t = c0 + c1 tanh(L / c2): proportional to length for short fractures,
+      tending to c0 + c1 for long ones.  Default (0, 1e-3, 100): about 1 mm
+      for fractures much longer than 100 m (Brown & Bruhn 1998, Fig. 3).
+      Like the power law, it uses the segment length unless "trace" is
+      chosen.
+
+  Fitted lambda, with a percolation threshold
+      lambda = 12 (0.0162 + 0.0021 F0), at most 1, with F0 = tr(F2) =
+      sum L^2 / A (Brown & Bruhn 1998, eq. 8, a fit to Oda et al. 1987).
+      The data behind the fit span F0 = 7-22; outside that range a warning
+      says the fit is extrapolated.
+      Because the fit does not reach 0 for a sparse network, lambda is set
+      to 0 when the network is below the percolation threshold: the mean
+      number of intersections per line of an equivalent network of randomly
+      placed fractures with the same lengths and orientations,
+      N <L_i L_j |sin(theta_i - theta_j)|> / A (Balberg et al. 1984), is
+      below 3.6 (adjustable, or off).  It is computed on whole traces.
+      The observed number of connections per line, C_L = 4 (N_Y + N_X) /
+      (N_I + N_Y) from the I/Y/X nodes, is reported next to it.  When the two
+      differ by more than 3x, a warning says the network is more (or less)
+      connected than Oda's random-position model assumes, and K should be
+      treated with caution.
+
+  Matrix permeability
+      k_max, k_min and the azimuth of k_max, added to the fracture tensor.
+      The default is an impermeable host rock, with all flow in the
+      fractures.  Use the same units as K.
+
+  Stress-dependent aperture
+      Stresses sigma 1 >= sigma 2 > 0 in MPa (compressive positive; tensile
+      stresses are rejected), with the sigma 1 azimuth from North, as for
+      slip and dilation tendency.  Two effects, applied in this order:
+        Dilation on slip: a segment slips when its shear stress exceeds
+          mu x its normal stress; the slip is beta x its length, and the
+          aperture variance created by slip follows Brown (1995) as given by
+          Brown & Bruhn (1998, eq. 13), with roughness constants C and D.
+          Defaults C = 8.3e-6, D = 2.41, mu = 0.6, beta = 0.001 (their
+          Table 1).  The new aperture is sqrt(t0^2 + 9 sigma^2) (default:
+          the initial and slip apertures add as independent variances), or
+          t0 + 3 sigma as in Brown & Bruhn's code.
+        Closure: Walsh's law, closure = a + sigma_e ln(sigma_n), with
+          sigma_e = t/6 and a = t/3 (Brown & Bruhn 1998, Table 1); no closure
+          below sigma_n = e^-2 MPa; an aperture that would close completely
+          is set to 1e-6 m.
+      These options need lengths in metres: give "metres per map unit".
+      Apertures are then in metres and K in m^2.
+
+Units
+-----
+
+Without stress-dependent aperture, nothing is converted: apertures are in
+map units and K in map units squared, as before.  With closure or dilation,
+stresses are in MPa and lengths are converted to metres with
+metres_per_unit; the result's warnings list states this assumption.
+
+Things to keep in mind
+----------------------
+
+  - Faults_LiDAR.txt is far below the percolation threshold (0.083
+    intersections per line on whole traces), so a fitted lambda with the
+    default threshold gives lambda = 0 and K = 0.  Its observed C_L (1.09) is
+    13x the random-network estimate, so the C_L warning also appears.
+  - Walsh closure is strong: with the Geomechanics defaults (100 and 50
+    MPa), almost every aperture closes to the 1e-6 m floor.  Brown & Bruhn's
+    examples use stresses of 0.5-16 MPa.
+  - The lambda fit was made on 3-D data; using it with a 2-D F0 is an
+    assumption.
+
+From Python
+-----------
+
+  from fracpaqpy.core.io import load_node_file
+  from fracpaqpy.analysis.network import classify_nodes
+  from fracpaqpy.analysis.permeability import compute_permeability
+
+  net = load_node_file("tests/data/Faults_LiDAR.txt")
+  r = compute_permeability(net)                         # Oda, defaults
+  print(r.K_max, r.K_min, r.K_max_azimuth)
+
+  r = compute_permeability(net, aperture_model="tanh",
+                           aperture_tanh=(0.0, 1e-3, 100.0))
+
+  net = classify_nodes(net, snap_radius=1.0)            # for C_L
+  r = compute_permeability(net, connectivity="fit")     # threshold 3.6
+  print(r.connectivity, r.intersections_per_line, r.connections_per_line)
+  print(r.warnings)
+
+  r = compute_permeability(
+      net,
+      stress=(10.0, 2.0, 0.0),                          # MPa, sigma 1 to North
+      closure=True,
+      slip=dict(C=8.3e-6, D=2.41, mu=0.6, beta=0.001),
+      slip_rule="variance",
+      matrix_permeability=(1e-15, 1e-15, 0.0),
+      metres_per_unit=1.0,
+  )
+  print(r.K_max, r.apertures.mean(), r.slipped.sum())
+
+Parameters (all keyword arguments of compute_permeability):
+
+  aperture=1e-3                    constant aperture
+  aperture_factor, aperture_exponent   power law t = factor * L^exponent
+  aperture_model="constant"|"power_law"|"tanh"
+  aperture_tanh=(0.0, 1e-3, 100.0) c0, c1, c2 of the tanh law
+  scale_with="segment"|"trace"     length used by the aperture laws and slip
+  connectivity=1.0 | "fit"         fixed lambda (0-1) or the fit
+  connectivity_threshold=3.6       intersections per line below which
+                                   lambda = 0 (fit only); None = off
+  matrix_permeability=None | (k_max, k_min, azimuth)
+  stress=None | (sigma1, sigma2, azimuth)    MPa
+  closure=False                    Walsh closure
+  slip=None | dict(C=, D=, mu=, beta=)       dilation on slip
+  slip_rule="variance"|"table1"
+  metres_per_unit=None             required with closure or slip
+
+The result (PermeabilityResult) holds the tensors (F2, P, K, K_fracture,
+K_matrix), K_max, K_min, K_max_azimuth, the apertures before and after
+stress (apertures_initial, apertures), which segments slipped, the normal
+and shear stresses, lambda (connectivity), F0, intersections_per_line,
+connections_per_line and a list of warnings.
 
 
 MODULE REFERENCE
