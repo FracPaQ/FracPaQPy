@@ -97,7 +97,7 @@ def connectivity_fractions(network):
     }
 
 
-def build_graph(network):
+def build_graph(network, progress=None):
     """Build a NetworkX graph from the classified fracture network.
 
     Graph nodes are topological points (I/Y/X locations) keyed by
@@ -112,6 +112,10 @@ def build_graph(network):
     ----------
     network : FractureNetwork
         Must have been processed by :func:`classify_nodes` first.
+    progress : callable, optional
+        ``progress(done, total)`` is called as traces are processed (about
+        200 times in all, and once at the end), e.g. to drive a progress bar.
+        It does not change the result.
 
     Returns
     -------
@@ -131,28 +135,29 @@ def build_graph(network):
         G.add_node(pt, type='X')
         all_nodes.append(pt)
 
-    all_nodes_arr = np.array(all_nodes) if all_nodes else np.empty((0, 2))
+    all_nodes_arr = np.array(all_nodes, dtype=float) if all_nodes else np.empty((0, 2))
+    x_nodes = list(network.nodes_X)
+    x_arr = np.array(x_nodes, dtype=float) if x_nodes else np.empty((0, 2))
 
-    # For each trace, connect its endpoints (and any X-nodes along it)
-    for trace in network.traces:
+    # For each trace, connect its endpoints (and any X-nodes along it).
+    # Vectorised over nodes and segments (2026-11-20); the arithmetic and the
+    # tie-breaking are those of the original per-node loops, so the graph is
+    # identical (tests/test_build_graph_fast.py keeps those loops to check).
+    n_traces = len(network.traces)
+    report_every = max(1, n_traces // 200)
+    for i_trace, trace in enumerate(network.traces):
+        if progress is not None and i_trace % report_every == 0:
+            progress(i_trace, n_traces)
         start_xy = np.array([trace.nodes[0, 0], trace.nodes[0, 1]])
         end_xy = np.array([trace.nodes[-1, 0], trace.nodes[-1, 1]])
 
         # Snap trace endpoints to nearest registered node
-        start = _snap_to_nearest(start_xy, all_nodes)
-        end = _snap_to_nearest(end_xy, all_nodes)
+        start = _snap_to_nearest(start_xy, all_nodes, all_nodes_arr)
+        end = _snap_to_nearest(end_xy, all_nodes, all_nodes_arr)
 
-        # Find X-nodes on this trace
-        x_on_trace = []
-        for xn in network.nodes_X:
-            for seg in trace.segments:
-                d, _ = _point_to_segment_distance_single(
-                    np.array(xn), seg.nodes,
-                )
-                if d < 1e-6:
-                    dist_along = _distance_along_trace(trace, np.array(xn))
-                    x_on_trace.append((dist_along, xn))
-                    break
+        # Find X-nodes on this trace (within 1e-6 of one of its segments),
+        # each with its distance along the trace from the start
+        x_on_trace = _x_nodes_on_trace(trace, x_nodes, x_arr)
 
         # Build ordered list of nodes along the trace
         ordered = [(0.0, start)]
@@ -166,6 +171,8 @@ def build_graph(network):
             if n1 != n2:
                 G.add_edge(n1, n2, trace_id=trace.trace_id)
 
+    if progress is not None:
+        progress(n_traces, n_traces)
     network.graph = G
     return G
 
@@ -545,16 +552,66 @@ def _remove_boundary_nodes(nodes, domain_bounds, tol=1e-6):
     return filtered
 
 
-def _snap_to_nearest(point, registered_nodes):
-    """Return the registered node tuple closest to *point*."""
-    best_dist = np.inf
-    best = (float(point[0]), float(point[1]))
-    for node in registered_nodes:
-        d = (point[0] - node[0]) ** 2 + (point[1] - node[1]) ** 2
-        if d < best_dist:
-            best_dist = d
-            best = node
-    return best
+def _snap_to_nearest(point, registered_nodes, registered_arr):
+    """The registered node closest to *point* (squared distance; the first
+    one on a tie).  *registered_arr* is *registered_nodes* as an (N, 2) array."""
+    if len(registered_nodes) == 0:
+        return (float(point[0]), float(point[1]))
+    d = (point[0] - registered_arr[:, 0]) ** 2 + (point[1] - registered_arr[:, 1]) ** 2
+    return registered_nodes[int(np.argmin(d))]
+
+
+# Points closer than this to a segment lie on it (X-nodes on a trace).
+_ON_SEGMENT_TOL = 1e-6
+
+
+def _x_nodes_on_trace(trace, x_nodes, x_arr):
+    """X-nodes lying on *trace*, as ``[(distance_along_trace, node), ...]`` in
+    the order of *x_nodes*.
+
+    A node is on the trace when it lies within ``_ON_SEGMENT_TOL`` of one of
+    its segments (point-to-segment distance as in
+    :func:`_point_to_segments_distance`); its distance along the trace is
+    measured on the first such segment.  One (nodes x segments) distance
+    matrix per trace, after discarding nodes outside the trace's bounding box
+    (which cannot be within the tolerance of any of its segments).
+    """
+    if len(x_nodes) == 0 or not trace.segments:
+        return []
+    pad = 10 * _ON_SEGMENT_TOL
+    xmin, ymin = trace.nodes.min(axis=0) - pad
+    xmax, ymax = trace.nodes.max(axis=0) + pad
+    near = np.flatnonzero((x_arr[:, 0] >= xmin) & (x_arr[:, 0] <= xmax)
+                          & (x_arr[:, 1] >= ymin) & (x_arr[:, 1] <= ymax))
+    if near.size == 0:
+        return []
+    seg = np.array([[s.nodes[0, 0], s.nodes[0, 1], s.nodes[1, 0], s.nodes[1, 1]]
+                    for s in trace.segments], dtype=float)
+    # Same formula as _point_to_segments_distance, broadcast to (nodes, segments)
+    vx = seg[:, 2] - seg[:, 0]
+    vy = seg[:, 3] - seg[:, 1]
+    delta = vx ** 2 + vy ** 2
+    invalid = delta < 1e-24
+    delta_safe = np.where(invalid, 1.0, delta)
+    pts = x_arr[near]
+    dx = pts[:, 0:1] - seg[None, :, 0]
+    dy = pts[:, 1:2] - seg[None, :, 1]
+    pos = (dx * vx + dy * vy) / delta_safe
+    pos = np.clip(pos, 0.0, 1.0)
+    pos[:, invalid] = 0.0
+    dists = np.hypot(pos * vx - dx, pos * vy - dy)
+
+    on = dists < _ON_SEGMENT_TOL
+    hit = np.flatnonzero(on.any(axis=1))
+    if hit.size == 0:
+        return []
+    first = on[hit].argmax(axis=1)                  # first segment within tolerance
+    seg_len = [s.length for s in trace.segments]
+    cum_before = [0.0]                              # same running sum as the loop
+    for length in seg_len[:-1]:
+        cum_before.append(cum_before[-1] + length)
+    return [(cum_before[k] + float(pos[h, k]) * seg_len[k], x_nodes[near[h]])
+            for h, k in zip(hit, first)]
 
 
 def _build_segment_array(network):
@@ -752,31 +809,6 @@ def _point_to_segments_distance(point, segments_xy):
 
     dists = np.hypot(pos * vx - dx, pos * vy - dy)
     return dists, pos
-
-
-def _point_to_segment_distance_single(point, seg_nodes):
-    """Distance from *point* to a single segment defined by (2, 2) nodes.
-
-    Returns ``(distance, position)`` where position ∈ [0, 1].
-    """
-    seg_flat = np.array([
-        seg_nodes[0, 0], seg_nodes[0, 1],
-        seg_nodes[1, 0], seg_nodes[1, 1],
-    ]).reshape(1, 4)
-    d, p = _point_to_segments_distance(point, seg_flat)
-    return float(d[0]), float(p[0])
-
-
-def _distance_along_trace(trace, point):
-    """Approximate distance from trace start to *point* along the polyline."""
-    cum = 0.0
-    for seg in trace.segments:
-        d, pos = _point_to_segment_distance_single(point, seg.nodes)
-        if d < 1e-6:
-            seg_len = seg.length
-            return cum + pos * seg_len
-        cum += seg.length
-    return cum  # fallback: point not on trace
 
 
 def _deduplicate_points(points, tol=1e-6):

@@ -236,12 +236,28 @@ def _choice(params, key, options):
 
 
 # The session --------------------------------------------------------------------
+# What each cached analysis is called while it runs (progress messages).
+STAGES = {
+    "classified": "Classifying I/Y/X nodes",
+    "dual": "Building the dual graph",
+    "primal": "Building the primal graph",
+    "mle": "Fitting distributions (MLE)",
+    "scan": "Scan circles: P21 and P20",
+    "geomech": "Slip and dilation tendency",
+    "perm": "Crack and permeability tensors",
+}
+
+
 @dataclass
 class Session:
     network: object = None
     path: str | None = None
     unit: str = ""
     _cache: dict = field(default_factory=dict)
+    # step(text, done, total) reports what a running action is doing (total
+    # 0 = unknown amount); set by run() for the duration of one action.
+    _step: object = field(default=None, repr=False)
+    _depth: int = field(default=0, repr=False)
 
     # ---------------------------------------------------------------- loading
     def load(self, path, params) -> str:
@@ -327,22 +343,40 @@ class Session:
         return "\n".join(lines)
 
     # ------------------------------------------------------------- dispatch
-    def run(self, action_id, params) -> Output:
+    def run(self, action_id, params, step=None) -> Output:
+        """Run one action. step(text, done, total), if given, is told what the
+        action is doing (total 0 = unknown amount), e.g. for a progress bar."""
         action = ACTIONS_BY_ID.get(action_id)
         if action is None:
             raise ParamError(f"Unknown action {action_id!r}.")
         self._require()
-        out = getattr(self, action.method)(params)
-        label_units(out.figure, self.unit)
+        self._step = step
+        try:
+            self._report(action.label)
+            out = getattr(self, action.method)(params)
+            label_units(out.figure, self.unit)
+        finally:
+            self._step = None
         return out
+
+    def _report(self, text, done=0, total=0):
+        if self._step is not None:
+            self._step(text, done, total)
 
     # --------------------------------------------------------- cached analyses
     def _cached(self, name, key, compute):
         hit = self._cache.get(name)
         if hit is not None and hit[0] == key:
             return hit[1]
-        value = compute()
+        self._report(STAGES.get(name, f"Computing {name}"))
+        self._depth += 1
+        try:
+            value = compute()
+        finally:
+            self._depth -= 1
         self._cache[name] = (key, value)
+        if self._depth == 0:
+            self._report("Drawing the plot")
         return value
 
     def classified(self, params):
@@ -369,7 +403,8 @@ class Session:
 
         def compute():
             from ..analysis.network import build_graph
-            G = build_graph(net)
+            G = build_graph(net, progress=lambda done, total: self._report(
+                "Building the primal graph (traces)", done, total))
             net.graph = G
             return G
         G = self._cached("primal", (_float(params, "snap_radius", "Snap radius"),
@@ -904,7 +939,7 @@ class Session:
         np.savetxt(sl, self.segment_lengths(), fmt="%.6f")
         return f"Saved {tl}\nSaved {sl}"
 
-    def run_all(self, folder, params, tabs=None, progress=None, fmt="png"):
+    def run_all(self, folder, params, tabs=None, progress=None, fmt="png", step=None):
         """Every plot in the chosen tabs (default: all) saved in folder as
         fmt (png, tiff or pdf), plus the text exports, as run_fracpaqpy.py
         does. Returns a log string."""
@@ -920,7 +955,7 @@ class Session:
             if progress:
                 progress(i, len(chosen), action.label)
             try:
-                out = self.run(action.id, params)
+                out = self.run(action.id, params, step=step)
             except ParamError as err:
                 log.append(f"{action.label}: skipped ({err})")
                 continue

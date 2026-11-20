@@ -140,14 +140,15 @@ The window
 
   - Left:   the input file, its settings and "Statistics for selected file"
             (numbers of traces and segments, domain area, lengths, mean
-            strike).
+            strike; it scrolls when the window is short).  Below it: the
+            filename tag for this run, the resolution and format for saved
+            figures, Run / Exit, and the progress of the running step.
   - Centre: one tab per plot, with the matplotlib toolbar (zoom, pan) and
             "Save figure...".  Under the plots, "Results" tabulates the key
             numbers and "Log" keeps the full text output.
   - Right:  one button per analysis group (Maps, Lengths, Angles, Network,
             Geomechanics, Fluid flow).  Each group shows its parameters and
-            its plots.  Under the groups are the filename tag, the
-            resolution and the format for saved figures, and Run / Exit.
+            its plots, using the full height of the window.
 
 Step by step
 ------------
@@ -198,6 +199,11 @@ Step by step
      tab when you redraw a plot with other settings, to compare them side by
      side.  Plots marked "(slow)" (MLE fits, node classification, graphs,
      scan circles) run in the background; the window stays responsive.
+     The progress panel under Run shows what is running, a progress bar and
+     the time elapsed.  The bar shows a percentage where the step can count
+     its work (e.g. building the primal graph, or several plots at once);
+     otherwise it moves back and forth while the step runs.  On large maps
+     (thousands of traces) some graph plots still take several seconds.
 
   5. Read the numbers.  The Results tab lists, for each analysis, the key
      values (node counts, CI/CY/CX, MLE fit, P21/P20, permeability, ...);
@@ -211,7 +217,7 @@ Step by step
        Save trace and segment lengths, Save results table (CSV), Save log
        Convert SVG to node file
      Figures are saved as PNG, TIFF or PDF at the resolution set on the
-     right.  Some groups have extra buttons (save fit report, P21/P20 grids,
+     left, under the statistics.  Some groups have extra buttons (save fit report, P21/P20 grids,
      graph metrics file).
 
 The Fluid flow group

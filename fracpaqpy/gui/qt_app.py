@@ -5,14 +5,15 @@ The layout follows the original MATLAB FracPaQ window, so existing users find
 things where they expect them:
 
   * left:    the Input panel (file + Browse, file type, scaling, y-axis
-             convention, Preview) and "Statistics for selected file";
+             convention, Preview), "Statistics for selected file" (scrolls),
+             then the filename tag for this run, the figure DPI and format,
+             Run and Exit, the progress of the running step, and the wordmark;
   * centre:  the title with the logo, then the plots, one tab per plot, each
              with the matplotlib navigation toolbar; under the plots a
              Results table (headline numbers) and a Log (full text output);
   * right:   one button per analysis group (Maps, Lengths, Angles, Network,
-             Geomechanics, Fluid flow), the settings and plots of the chosen group, the filename
-             tag for this run, the figure DPI and format, Run and Exit, and
-             the wordmark.
+             Geomechanics, Fluid flow) and the settings and plots of the
+             chosen group, using the full height of the window.
 
 Each plot can be drawn at once with its "Plot" button, or ticked and drawn
 together with the others by Run, as in the MATLAB GUI.
@@ -20,7 +21,10 @@ together with the others by Run, as in the MATLAB GUI.
 All the analysis lives in controller.py (shared with Dave Healy's tkinter
 front end, app.py); this file only builds widgets and passes values to it.
 Slow steps run on a one-thread QThreadPool, so they run one at a time (the
-Session cache is not thread-safe) while the window stays responsive.
+Session cache is not thread-safe) while the window stays responsive. The
+progress panel under Run shows what is running, a progress bar (a fraction
+where the step reports one, e.g. building the primal graph, otherwise a busy
+bar) and the time elapsed.
 
 Run:  python -m fracpaqpy.gui     or     python run_gui.py
 """
@@ -30,12 +34,14 @@ import csv
 import numbers
 import os
 import sys
+import time
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, Signal, QRegularExpression
-from PySide6.QtGui import (QAction, QDoubleValidator, QFont, QGuiApplication, QIcon, QKeySequence,
-                           QPixmap, QRegularExpressionValidator)
+from PySide6.QtCore import (QObject, QRegularExpression, QRunnable, QSize, Qt, QThreadPool,
+                            QTimer, Signal)
+from PySide6.QtGui import (QAction, QDoubleValidator, QFont, QFontMetrics, QGuiApplication,
+                           QIcon, QKeySequence, QPixmap, QRegularExpressionValidator)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
                                QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout,
                                QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -119,15 +125,42 @@ def _fmt(value):
         return str(value)
 
 
+class _FitLabel(QLabel):
+    """A bold title whose font shrinks (down to min_points) to fit its width, so
+    a narrow window keeps the whole title instead of growing or clipping it."""
+
+    def __init__(self, text, max_points=26, min_points=13):
+        super().__init__(text)
+        self.max_points, self.min_points = max_points, min_points
+        f = QFont(self.font())
+        f.setBold(True)
+        f.setPointSize(max_points)
+        self.setFont(f)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(1)
+        self.setMinimumHeight(self.fontMetrics().height())
+
+    def resizeEvent(self, event):
+        f = QFont(self.font())
+        for size in range(self.max_points, self.min_points - 1, -1):
+            f.setPointSize(size)
+            if QFontMetrics(f).horizontalAdvance(self.text()) <= self.width() - 4:
+                break
+        if f.pointSize() != self.font().pointSize():
+            self.setFont(f)
+        super().resizeEvent(event)
+
+
 # ------------------------------------------------------------------ threading
 class _Signals(QObject):
     done = Signal(object)
     failed = Signal(object, str)
-    progress = Signal(int, int, str)
+    progress = Signal(int, int, str)       # i, n, label: which of several actions
+    step = Signal(str, int, int)           # text, done, total: inside one action
 
 
 class _Job(QRunnable):
-    """Runs fn(progress) on the thread pool and reports back through signals."""
+    """Runs fn(progress, step) on the thread pool and reports back through signals."""
 
     def __init__(self, fn):
         super().__init__()
@@ -136,7 +169,7 @@ class _Job(QRunnable):
 
     def run(self):
         try:
-            result = self.fn(self.signals.progress.emit)
+            result = self.fn(self.signals.progress.emit, self.signals.step.emit)
         except BaseException as err:          # noqa: BLE001 -- reported in the GUI
             self.signals.failed.emit(err, traceback.format_exc())
         else:
@@ -191,7 +224,7 @@ class FracPaQWindow(QMainWindow):
         self.setWindowTitle(f"{APP_NAME} - Fracture Pattern Quantification")
         self.setWindowIcon(app_icon())
         self.resize(1500, 940)
-        self.setMinimumSize(1180, 720)
+        self.setMinimumSize(1240, 720)      # fits a 1366 x 768 laptop screen
 
         self._build_menu()
         central = QWidget()
@@ -320,7 +353,86 @@ class FracPaQWindow(QMainWindow):
         sl.addWidget(self.stats_empty)
         sl.addWidget(self.stats_table, 1)
         self.stats_table.hide()
+        self.stats_table.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        stats.setMinimumHeight(110)
         lay.addWidget(stats, 1)
+        lay.addWidget(self._build_run_panel())
+        return w
+
+    def _build_run_panel(self):
+        """Run tag, figure settings, Run/Exit, progress and wordmark (lower left)."""
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 4, 0, 0)
+        lay.setSpacing(4)
+        bottom = QFormLayout()
+        bottom.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        self.tag_edit = QLineEdit("Run1")
+        self.tag_edit.setValidator(QRegularExpressionValidator(
+            QRegularExpression(r"[A-Za-z0-9_.\-]+"), self.tag_edit))
+        self.tag_edit.setToolTip("Saved figures and exports for this run go in a "
+                                 "folder of this name (and use it in file names).")
+        bottom.addRow("Filename tag", self.tag_edit)
+        dpi = QSpinBox()
+        dpi.setRange(50, 1200)
+        dpi.setSingleStep(50)
+        dpi.setValue(int(DEFAULTS["dpi"]))
+        dpi.setSuffix(" dpi")
+        dpi.setToolTip("Resolution of saved figures")
+        self.widgets["dpi"] = dpi
+        bottom.addRow("Figure resolution", dpi)
+        self.format_combo = QComboBox()
+        for ext, name in FIGURE_FORMATS:
+            self.format_combo.addItem(name, ext)
+        self.format_combo.setToolTip("Format for Save open plots and Run every plot; "
+                                     "Save figure... offers all three")
+        bottom.addRow("Save figures as", self.format_combo)
+        lay.addLayout(bottom)
+
+        run_row = QHBoxLayout()
+        self.run_btn = QPushButton("Run")
+        self.run_btn.setMinimumHeight(40)
+        self.run_btn.setToolTip("Draw every ticked plot, in every group")
+        self.run_btn.clicked.connect(self.run_ticked)
+        self.needs_data.append(self.run_btn)
+        exit_btn = QPushButton("Exit")
+        exit_btn.setMinimumHeight(40)
+        exit_btn.clicked.connect(self.close)
+        run_row.addWidget(self.run_btn, 1)
+        run_row.addWidget(exit_btn, 1)
+        lay.addLayout(run_row)
+
+        # Progress of the running step: what it is doing, a bar, time elapsed.
+        self.task_label = QLabel("Ready.")
+        self.task_label.setWordWrap(True)
+        self.task_label.setStyleSheet("color: gray;")
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        self.progress.setTextVisible(False)
+        self.elapsed_label = QLabel("")
+        self.elapsed_label.setStyleSheet("color: gray;")
+        self.elapsed_label.setMinimumWidth(48)
+        self.elapsed_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        bar = QHBoxLayout()
+        bar.addWidget(self.progress, 1)
+        bar.addWidget(self.elapsed_label)
+        lay.addWidget(self.task_label)
+        lay.addLayout(bar)
+        self._timer = QTimer(self)
+        self._timer.setInterval(500)
+        self._timer.timeout.connect(self._show_progress)
+        self._task = None
+
+        ver = QLabel(f"{APP_NAME} {VERSION}, after FracPaQ 2.8 (Healy & Rizzo 2021)")
+        ver.setTextFormat(Qt.PlainText)
+        ver.setWordWrap(True)
+        ver.setStyleSheet("color: gray;")
+        lay.addWidget(ver)
+        mark = QLabel()
+        mark.setPixmap(_scaled_pixmap("fracpaq_wordmark.jpg", 46, self))
+        mark.setAlignment(Qt.AlignCenter)
+        lay.addWidget(mark)
         return w
 
     # -------------------------------------------------------------- centre
@@ -329,18 +441,15 @@ class FracPaQWindow(QMainWindow):
         lay = QVBoxLayout(w)
         lay.setContentsMargins(0, 0, 0, 0)
         header = QHBoxLayout()
-        header.addStretch(1)
-        title = QLabel("Fracture Pattern Quantification")
-        f = QFont(title.font())
-        f.setPointSize(26)
-        f.setBold(True)
-        title.setFont(f)
-        header.addWidget(title)
+        title = _FitLabel("Fracture Pattern Quantification", max_points=26, min_points=13)
+        title.setAlignment(Qt.AlignCenter)
+        self.title_label = title
+        header.addWidget(title, 1)
         header.addSpacing(14)
         self.header_icon = QLabel()
         self.header_icon.setPixmap(_scaled_pixmap("fracpaq_icon.jpg", 48, self))
         header.addWidget(self.header_icon)
-        header.addStretch(1)
+        header.addSpacing(8)
         lay.addLayout(header)
 
         split = QSplitter(Qt.Vertical)
@@ -465,51 +574,6 @@ class FracPaQWindow(QMainWindow):
         self.group_buttons.button(0).setChecked(True)
         lay.addLayout(buttons)
         lay.addWidget(self.pages, 1)
-
-        bottom = QFormLayout()
-        self.tag_edit = QLineEdit("Run1")
-        self.tag_edit.setValidator(QRegularExpressionValidator(
-            QRegularExpression(r"[A-Za-z0-9_.\-]+"), self.tag_edit))
-        self.tag_edit.setToolTip("Saved figures and exports for this run go in a "
-                                 "folder of this name (and use it in file names).")
-        bottom.addRow("Filename tag for this run", self.tag_edit)
-        dpi = QSpinBox()
-        dpi.setRange(50, 1200)
-        dpi.setSingleStep(50)
-        dpi.setValue(int(DEFAULTS["dpi"]))
-        dpi.setSuffix(" dpi")
-        self.widgets["dpi"] = dpi
-        bottom.addRow("Resolution of saved figures", dpi)
-        self.format_combo = QComboBox()
-        for ext, name in FIGURE_FORMATS:
-            self.format_combo.addItem(name, ext)
-        self.format_combo.setToolTip("Format for Save open plots and Run every plot; "
-                                     "Save figure... offers all three")
-        bottom.addRow("Save figures as", self.format_combo)
-        lay.addLayout(bottom)
-
-        ver = QLabel(f"{APP_NAME} {VERSION}, after FracPaQ 2.8 (Healy & Rizzo 2021)")
-        ver.setTextFormat(Qt.PlainText)
-        ver.setStyleSheet("color: gray;")
-        lay.addWidget(ver)
-
-        run_row = QHBoxLayout()
-        self.run_btn = QPushButton("Run")
-        self.run_btn.setMinimumHeight(48)
-        self.run_btn.setToolTip("Draw every ticked plot, in every group")
-        self.run_btn.clicked.connect(self.run_ticked)
-        self.needs_data.append(self.run_btn)
-        exit_btn = QPushButton("Exit")
-        exit_btn.setMinimumHeight(48)
-        exit_btn.clicked.connect(self.close)
-        run_row.addWidget(self.run_btn, 1)
-        run_row.addWidget(exit_btn, 1)
-        lay.addLayout(run_row)
-
-        mark = QLabel()
-        mark.setPixmap(_scaled_pixmap("fracpaq_wordmark.jpg", 62, self))
-        mark.setAlignment(Qt.AlignRight | Qt.AlignBottom)
-        lay.addWidget(mark)
         return w
 
     # ---------------------------------------------------- parameter widgets
@@ -794,11 +858,6 @@ class FracPaQWindow(QMainWindow):
         sb = self.statusBar()
         self.status_label = QLabel()
         sb.addWidget(self.status_label, 1)
-        self.progress = QProgressBar()
-        self.progress.setMaximumWidth(220)
-        self.progress.setTextVisible(False)
-        self.progress.hide()
-        sb.addPermanentWidget(self.progress)
 
     def set_status(self, text):
         self.status_label.setText(text)
@@ -837,21 +896,30 @@ class FracPaQWindow(QMainWindow):
 
     # ------------------------------------------------------- job plumbing
     def _start(self, label, fn, on_done, background=True):
-        """Run fn(progress) and pass its result to on_done, in the background if asked.
+        """Run fn(progress, step) and pass its result to on_done, in the background if
+        asked; progress and step feed the progress panel (see _show_progress).
         ParamError -> message box; anything else -> traceback in the log."""
         if self.busy:
             return
         self.busy = True
         self._update_enabled()
         self.set_status(f"{label}...")
-        self.progress.setRange(0, 0)
-        self.progress.show()
+        self._task = {"label": label, "t0": time.monotonic(), "action": None, "step": None}
+        self._show_progress()
+        self._timer.start()
         QApplication.setOverrideCursor(Qt.BusyCursor)
 
         def finish():
             self.busy = False
             QApplication.restoreOverrideCursor()
-            self.progress.hide()
+            self._timer.stop()
+            secs = time.monotonic() - self._task["t0"]
+            self._task = None
+            self.task_label.setText(f"{label}: finished in {self._fmt_secs(secs)}.")
+            self.progress.setRange(0, 1)
+            self.progress.setValue(0)
+            self.progress.setTextVisible(False)
+            self.elapsed_label.setText("")
             self._update_enabled()
 
         def ok(result):
@@ -876,13 +944,20 @@ class FracPaQWindow(QMainWindow):
                 self.set_status(f"{label} failed: {err} (details in the Log)")
 
         def progress(i, n, text):
-            self.progress.setRange(0, n)
-            self.progress.setValue(i)
+            if self._task is not None:
+                self._task["action"] = (i, n, text)
+                self._task["step"] = None
+                self._show_progress()
             self.set_status(f"{label}: {text} ({i + 1}/{n})")
+
+        def step(text, done, total):
+            if self._task is not None:
+                self._task["step"] = (text, done, total)
+                self._show_progress()
 
         if not background:
             try:
-                result = fn(lambda *a: None)
+                result = fn(lambda *a: None, lambda *a: None)
             except BaseException as err:        # noqa: BLE001
                 failed(err, traceback.format_exc())
             else:
@@ -893,9 +968,46 @@ class FracPaQWindow(QMainWindow):
         job.signals.done.connect(ok)
         job.signals.failed.connect(failed)
         job.signals.progress.connect(progress)
+        job.signals.step.connect(step)
         job.signals.done.connect(lambda *_: self._jobs.remove(job.signals))
         job.signals.failed.connect(lambda *_: self._jobs.remove(job.signals))
         self.pool.start(job)
+
+    @staticmethod
+    def _fmt_secs(secs):
+        secs = int(round(secs))
+        return f"{secs} s" if secs < 60 else f"{secs // 60} min {secs % 60:02d} s"
+
+    def _show_progress(self):
+        """Redraw the progress panel from self._task (also every 0.5 s while busy)."""
+        task = self._task
+        if task is None:
+            return
+        lines = [task["label"]]
+        fraction = None
+        if task["action"] is not None:
+            i, n, text = task["action"]
+            lines[0] = f"{task['label']}: {text} ({i + 1} of {n})"
+            fraction = i / n if n else None
+        if task["step"] is not None:
+            text, done, total = task["step"]
+            current = task["action"][2] if task["action"] is not None else task["label"]
+            if text not in (current, task["label"]):    # not just the action's own name
+                lines.append(text + (f": {done} of {total}" if total else "") + "...")
+            if total:
+                inner = done / total
+                fraction = inner if task["action"] is None else \
+                    (task["action"][0] + inner) / task["action"][1]
+        self.task_label.setText("\n".join(lines))
+        if fraction is None:
+            self.progress.setRange(0, 0)               # busy bar: amount unknown
+            self.progress.setTextVisible(False)
+        else:
+            self.progress.setRange(0, 1000)
+            self.progress.setValue(int(round(1000 * min(max(fraction, 0.0), 1.0))))
+            self.progress.setFormat(f"{100 * fraction:.0f}%")
+            self.progress.setTextVisible(True)
+        self.elapsed_label.setText(self._fmt_secs(time.monotonic() - task["t0"]))
 
     def wait_idle(self, timeout_ms=600_000):
         """Block until background work is finished and its results are shown (tests)."""
@@ -939,7 +1051,7 @@ class FracPaQWindow(QMainWindow):
         (self.type_svg if path.lower().endswith(".svg") else self.type_node).setChecked(True)
         params = self.params()
 
-        def work(progress):
+        def work(progress, step):
             summary = self.session.load(path, params)
             return summary, self.session.summary_values()
 
@@ -988,12 +1100,13 @@ class FracPaQWindow(QMainWindow):
         params = self.params()
         background = len(action_ids) > 1 or any(ACTIONS_BY_ID[a].slow for a in action_ids)
 
-        def work(progress):
+        def work(progress, step):
             results = []
             for i, aid in enumerate(action_ids):
-                progress(i, len(action_ids), ACTIONS_BY_ID[aid].label)
+                if len(action_ids) > 1:
+                    progress(i, len(action_ids), ACTIONS_BY_ID[aid].label)
                 try:
-                    results.append((aid, self.session.run(aid, params), None))
+                    results.append((aid, self.session.run(aid, params, step=step), None))
                 except ParamError as err:
                     results.append((aid, None, err))
                     break                       # same bad value would stop the rest too
@@ -1185,7 +1298,7 @@ class FracPaQWindow(QMainWindow):
         return saved
 
     def _save_job(self, label, fn):
-        self._start(label, lambda progress: fn(), lambda text: (
+        self._start(label, lambda progress, step: fn(), lambda text: (
             self.write_log(text, header=label), self.set_status(f"{label}: done.")))
 
     def run_all(self, folder=None):
@@ -1196,8 +1309,8 @@ class FracPaQWindow(QMainWindow):
         params = self.params()
         fmt = self.fig_format()
 
-        def work(progress):
-            return self.session.run_all(out, params, progress=progress, fmt=fmt)
+        def work(progress, step):
+            return self.session.run_all(out, params, progress=progress, fmt=fmt, step=step)
 
         self._start("Running every plot", work,
                     lambda text: (self.write_log(text, header=f"Saved every plot in {out}"),
