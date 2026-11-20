@@ -195,3 +195,76 @@ def test_p21_and_p20_maps_keep_the_domain_limits():
         fig.canvas.draw()
         limits.append(sorted(ax.get_ylim()))
     np.testing.assert_allclose(limits[0], limits[1])
+
+
+# =========================================================================
+# Tests: colour scale of the length maps (2026-11-20)
+# =========================================================================
+
+class TestLengthMapColours:
+    """Log colour scale; Crameri's lipari (segments) and batlow (traces),
+    each stopped at 85% so the longest fractures stay visible."""
+
+    @staticmethod
+    def _mappable(ax):
+        from matplotlib.collections import LineCollection
+        return next(c for c in ax.collections if isinstance(c, LineCollection))
+
+    def test_default_is_log_scale_with_crameri_maps(self):
+        from matplotlib.colors import LogNorm
+        from fracpaqpy.core.io import load_node_file
+        net = load_node_file("tests/data/Faults_LiDAR.txt")
+        for plot, name in ((plot_segment_length_map, "lipari_85"),
+                           (plot_trace_length_map, "batlow_85")):
+            lc = self._mappable(plot(net))
+            assert isinstance(lc.norm, LogNorm)
+            assert lc.cmap.name == name
+            lengths = np.asarray(lc.get_array())
+            assert lc.norm.vmin == np.percentile(lengths[lengths > 0], 1)
+            assert lc.norm.vmax == lengths.max()
+            plt.close("all")
+
+    def test_colour_bar_has_plain_ticks_and_min_arrow(self):
+        from fracpaqpy.core.io import load_node_file
+        net = load_node_file("tests/data/Faults_LiDAR.txt")
+        ax = plot_segment_length_map(net)
+        cb = self._mappable(ax).colorbar
+        assert cb.extend == "min"
+        labels = [t.get_text() for t in cb.ax.get_xticklabels() if t.get_text()]
+        assert labels and all("10^" not in s and "$" not in s for s in labels)
+        plt.close("all")
+
+    def test_crameri_maps_stop_before_pale_end(self):
+        import cmcrameri.cm as cmc
+        from fracpaqpy.plotting.maps import length_colormap
+        cmap = length_colormap("batlow", 0.85)
+        assert np.allclose(cmap(1.0), cmc.batlow(0.85), atol=0.01)
+        assert np.allclose(cmap(0.0), cmc.batlow(0.0))
+
+    def test_linear_option(self, sample_network):
+        from matplotlib.colors import LogNorm
+        lc = self._mappable(plot_trace_length_map(sample_network, log=False))
+        assert not isinstance(lc.norm, LogNorm)
+        assert lc.norm.vmin == 0
+        plt.close("all")
+
+    def test_equal_lengths_fall_back_to_linear(self):
+        from matplotlib.colors import LogNorm
+        net = _make_network([(0, 0, 10, 0), (0, 5, 10, 5)])
+        lc = self._mappable(plot_segment_length_map(net))
+        assert not isinstance(lc.norm, LogNorm)
+        plt.close("all")
+
+    def test_custom_cmap_still_accepted(self, sample_network):
+        lc = self._mappable(plot_segment_length_map(sample_network, cmap="viridis"))
+        assert lc.cmap.name == "viridis_100"
+        plt.close("all")
+
+    def test_without_cmcrameri_falls_back_to_inferno(self, monkeypatch):
+        import sys
+        from fracpaqpy.plotting.maps import length_colormap
+        monkeypatch.setitem(sys.modules, "cmcrameri", None)
+        monkeypatch.setitem(sys.modules, "cmcrameri.cm", None)
+        with pytest.warns(UserWarning, match="cmcrameri"):
+            cmap = length_colormap("lipari", 0.85)
+        assert cmap.name == "inferno_90"

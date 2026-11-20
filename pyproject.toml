@@ -26,6 +26,7 @@ dependencies = [
     "networkx>=3.0",
     "powerlaw>=1.5",
     "scipy>=1.10",
+    "cmcrameri>=1.8",
 ]
 
 [project.optional-dependencies]

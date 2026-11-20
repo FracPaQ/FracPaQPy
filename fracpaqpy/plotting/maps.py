@@ -11,15 +11,67 @@ Follows MATLAB guiFracPaQ2Dpattern.m plotting conventions:
 
 from __future__ import annotations
 
+import warnings
+
+import matplotlib
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 import numpy as np
+from matplotlib.colors import Colormap, ListedColormap, LogNorm, Normalize
+from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
 
 from ._orient import orient_y_axis
 
 from ..analysis.intensity_density import ScanCircleResult
 from ..analysis.geomechanics import GeomechanicsResult
 from ..core.data_model import FractureNetwork
+
+
+# ---------------------------------------------------------------------------
+# Colour maps for the length maps
+# ---------------------------------------------------------------------------
+
+# Scientific colour maps of Crameri (2018; Crameri et al. 2020), from the
+# cmcrameri package, each stopped before its palest colour so that the
+# longest fractures stay visible on a white background (approved by Roberto,
+# 2026-11-20): lipari to 85% for segment lengths, batlow to 85% for trace
+# lengths.  Lengths are coloured on a logarithmic scale.
+SEGMENT_LENGTH_CMAP = ("lipari", 0.85)
+TRACE_LENGTH_CMAP = ("batlow", 0.85)
+_FALLBACK_CMAP = ("inferno", 0.90)        # if cmcrameri is not installed
+
+
+def length_colormap(name, stop=1.0):
+    """A colour map from 0 to *stop* of a Crameri (or matplotlib) map.
+
+    *name* is a cmcrameri map (e.g. ``"batlow"``) or, failing that, any
+    matplotlib colour map.  Values below the colour bar (extend="min") and
+    masked values take its first colour.
+    """
+    try:
+        import cmcrameri.cm as cmc
+        base = getattr(cmc, name)
+    except (ImportError, AttributeError):
+        if name in matplotlib.colormaps:
+            base = matplotlib.colormaps[name]
+        else:
+            warnings.warn(f"Colour map {name!r} needs the 'cmcrameri' package "
+                          "(pip install cmcrameri); using inferno instead.")
+            name, stop = _FALLBACK_CMAP
+            base = matplotlib.colormaps[name]
+    colours = base(np.linspace(0.0, stop, 256))
+    cmap = ListedColormap(colours, name=f"{name}_{round(100 * stop)}")
+    cmap.set_under(colours[0])
+    cmap.set_bad(colours[0])
+    return cmap
+
+
+def _resolve_cmap(cmap, default):
+    if cmap is None:
+        return length_colormap(*default)
+    if isinstance(cmap, Colormap):
+        return cmap
+    return length_colormap(cmap)
 
 
 # ---------------------------------------------------------------------------
@@ -292,8 +344,15 @@ def _segment_attribute_map(
     lw: float,
     vmin: float | None = None,
     vmax: float | None = None,
+    log: bool = False,
 ) -> plt.Axes:
-    """Shared helper for segment-level attribute maps (length, angle, etc.)."""
+    """Shared helper for segment-level attribute maps (length, angle, etc.).
+
+    With ``log=True`` the colours follow a logarithmic scale from *vmin*
+    (default: the 1st percentile of the positive values, so a few tiny
+    values do not stretch the scale) to *vmax*; smaller values take the
+    first colour, shown by an arrow on the colour bar.
+    """
     import matplotlib.collections as mc
 
     if ax is None:
@@ -304,17 +363,28 @@ def _segment_attribute_map(
         for seg in trace.segments:
             segments.append([tuple(seg.nodes[0]), tuple(seg.nodes[1])])
 
-    if vmin is None:
-        vmin = float(values.min())
-    if vmax is None:
-        vmax = float(values.max())
+    positive = values[values > 0]
+    if log and len(positive):
+        if vmin is None or vmin <= 0:
+            vmin = float(np.percentile(positive, 1))
+        if vmax is None:
+            vmax = float(positive.max())
+        log = vmax > vmin                 # all lengths equal: linear scale
+    else:
+        log = False
+    if not log:
+        if vmin is None:
+            vmin = float(values.min())
+        if vmax is None:
+            vmax = float(values.max())
+    norm = LogNorm(vmin, vmax) if log else Normalize(vmin, vmax)
 
     lc = mc.LineCollection(
         segments,
         array=values,
         cmap=cmap,
         linewidths=lw,
-        clim=(vmin, vmax),
+        norm=norm,
     )
     ax.add_collection(lc)
 
@@ -334,9 +404,15 @@ def _segment_attribute_map(
     ax.set_ylabel("Y")
     ax.set_title(title)
 
+    extend = "min" if log and values.min() < vmin else "neither"
     cb = ax.figure.colorbar(lc, ax=ax, orientation="horizontal",
-                            pad=0.08, shrink=0.8)
+                            pad=0.08, shrink=0.8, extend=extend)
     cb.set_label(label)
+    if log:
+        # Plain numbers (0.1, 0.2, 0.5, 1, 2, 5, ...) rather than 10^-1
+        cb.ax.xaxis.set_major_locator(LogLocator(subs=(1.0, 2.0, 5.0)))
+        cb.ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+        cb.ax.xaxis.set_minor_formatter(NullFormatter())
 
     return ax
 
@@ -348,8 +424,9 @@ def _segment_attribute_map(
 def plot_trace_length_map(
     network: FractureNetwork,
     ax: plt.Axes | None = None,
-    cmap: str = "plasma",
+    cmap: str | Colormap | None = None,
     lw: float = 1.2,
+    log: bool = True,
 ) -> plt.Axes:
     """Plot traces colour-coded by trace (polyline) length.
 
@@ -361,10 +438,14 @@ def plot_trace_length_map(
     ----------
     network : FractureNetwork
     ax : matplotlib Axes, optional
-    cmap : str
-        Colourmap (default ``"plasma"``, matching legacy script).
+    cmap : str or Colormap, optional
+        Default: Crameri's batlow, stopped at 85% (``TRACE_LENGTH_CMAP``).
     lw : float
         Line width.
+    log : bool
+        Logarithmic colour scale (default).  Fracture lengths are strongly
+        skewed, so on a linear scale most traces share the colour of the
+        short end.
     """
     # Build per-segment array of parent trace lengths
     trace_lengths = []
@@ -377,9 +458,9 @@ def plot_trace_length_map(
     title = f"Trace length map, n={n_traces}"
 
     return _segment_attribute_map(
-        network, trace_lengths, ax, cmap,
+        network, trace_lengths, ax, _resolve_cmap(cmap, TRACE_LENGTH_CMAP),
         label="Trace length", title=title, lw=lw,
-        vmin=0,
+        vmin=None if log else 0, log=log,
     )
 
 
@@ -390,8 +471,9 @@ def plot_trace_length_map(
 def plot_segment_length_map(
     network: FractureNetwork,
     ax: plt.Axes | None = None,
-    cmap: str = "inferno",
+    cmap: str | Colormap | None = None,
     lw: float = 1.2,
+    log: bool = True,
 ) -> plt.Axes:
     """Plot segments colour-coded by individual segment length.
 
@@ -399,8 +481,11 @@ def plot_segment_length_map(
     ----------
     network : FractureNetwork
     ax : matplotlib Axes, optional
-    cmap : str
+    cmap : str or Colormap, optional
+        Default: Crameri's lipari, stopped at 85% (``SEGMENT_LENGTH_CMAP``).
     lw : float
+    log : bool
+        Logarithmic colour scale (default); see ``plot_trace_length_map``.
     """
     seg_lengths = np.array([
         seg.length for trace in network.traces for seg in trace.segments
@@ -410,9 +495,9 @@ def plot_segment_length_map(
     title = f"Segment length map, n={n_segs}"
 
     return _segment_attribute_map(
-        network, seg_lengths, ax, cmap,
+        network, seg_lengths, ax, _resolve_cmap(cmap, SEGMENT_LENGTH_CMAP),
         label="Segment length", title=title, lw=lw,
-        vmin=0,
+        vmin=None if log else 0, log=log,
     )
 
 

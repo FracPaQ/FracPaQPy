@@ -51,6 +51,7 @@ Third-party packages (runtime):
   networkx       Graph topology analysis
   powerlaw       MLE distribution fitting (Alstott et al. 2014)
   scipy          Statistical utilities (required by powerlaw)
+  cmcrameri      Scientific colour maps (Crameri 2018) for the length maps
 
 Optional:
 
@@ -100,8 +101,10 @@ Then re-run the install command.
 All platforms
 -------------
 
-All runtime dependencies (numpy, matplotlib, networkx, powerlaw, scipy) are
-declared in pyproject.toml and installed automatically.  The [dev] extras
+All runtime dependencies (numpy, matplotlib, networkx, powerlaw, scipy,
+cmcrameri) are declared in pyproject.toml and installed automatically.  If
+you installed FracPaQPy before cmcrameri was added, install it once with
+"pip install cmcrameri" (without it, the length maps fall back to inferno).  The [dev] extras
 add pytest and the build tool.
 
 For the graphical interface, add the [gui] extra (PySide6):
@@ -712,8 +715,8 @@ plotting/maps.py — Spatial analysis maps
   plot_scan_circles()      Scan circle overlay on trace map
   plot_slip_tendency_map()      Slip tendency colour map
   plot_dilation_tendency_map()  Dilation tendency colour map
-  plot_trace_length_map()       Trace length colour map
-  plot_segment_length_map()     Segment length colour map
+  plot_trace_length_map()       Trace length colour map (log scale, batlow)
+  plot_segment_length_map()     Segment length colour map (log scale, lipari)
   plot_segment_angle_map()      Segment angle colour map
 
 plotting/permeability_plot.py — Permeability plots
