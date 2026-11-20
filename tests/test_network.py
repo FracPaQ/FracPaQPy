@@ -175,6 +175,52 @@ class TestINodeDetection:
 # Boundary censoring
 # ---------------------------------------------------------------------------
 
+class TestOvershoot:
+    """An abutment traced slightly too long (an overshoot within the snap
+    radius) is one Y-node, exactly like an undershoot -- not an X-node plus a
+    Y-node (Roberto, 2026-11-20, following FracPaQ 2.8 Figs 26-27)."""
+
+    A = [[0, 10], [20, 10]]
+
+    def _counts(self, b, snap=1.0):
+        net = classify_nodes(_make_network([self.A, b]), snap_radius=snap)
+        return len(net.nodes_I), len(net.nodes_Y), len(net.nodes_X)
+
+    def test_undershoot_and_overshoot_agree(self):
+        undershoot = self._counts([[10, 0], [10, 9.5]])
+        exact = self._counts([[10, 0], [10, 10]])
+        overshoot = self._counts([[10, 0], [10, 10.5]])
+        assert undershoot == exact == overshoot == (3, 1, 0)
+
+    def test_overshoot_beyond_snap_radius_is_a_crossing(self):
+        assert self._counts([[10, 0], [10, 13]]) == (4, 0, 1)
+
+    def test_full_crossing_is_kept(self):
+        assert self._counts([[10, 0], [10, 20]]) == (4, 0, 1)
+
+    def test_oblique_overshoot(self):
+        # crosses A at (10, 10); the tip is 0.6 beyond A, 0.8 along the trace
+        assert self._counts([[4, 0], [12, 10.6]]) == (3, 1, 0)
+
+    def test_two_segment_tail_within_snap_radius(self):
+        assert self._counts([[10, 0], [10, 10.4], [11, 10.6]]) == (3, 1, 0)
+
+    def test_crossing_kept_when_trace_ends_near_a_elsewhere(self):
+        # crosses A at (10, 10), then comes back to end 0.5 above A at x = 18:
+        # the end is a Y-node, but the tail is far from A, so the crossing stays.
+        assert self._counts([[10, 0], [10, 15], [18, 15], [18, 10.5]]) == (3, 1, 1)
+
+    def test_dual_graph_calls_overshoot_a_y_connection(self):
+        net = _make_network([self.A, [[10, 0], [10, 10.5]]])
+        G = build_dual_graph(net, snap_radius=1.0)
+        assert [d["connection_type"] for *_, d in G.edges(data=True)] == ["Y"]
+
+    def test_dual_graph_keeps_x_for_long_overshoot(self):
+        net = _make_network([self.A, [[10, 0], [10, 13]]])
+        G = build_dual_graph(net, snap_radius=1.0)
+        assert [d["connection_type"] for *_, d in G.edges(data=True)] == ["X"]
+
+
 class TestBoundaryCensoring:
     def test_censored_removes_boundary_i_nodes(self):
         """I-nodes on domain edge should be removed when censored=True."""
@@ -254,22 +300,25 @@ class TestFaultsLiDARReference:
     def test_node_counts(self, faults_network):
         assert len(faults_network.nodes_I) == 286
         assert len(faults_network.nodes_Y) == 95
-        assert len(faults_network.nodes_X) == 9
+        # All 9 crossings found geometrically are overshoots within the snap
+        # radius (2026-11-20 rule): none is an X-node.
+        assert len(faults_network.nodes_X) == 0
 
     def test_connectivity_fractions(self, faults_network):
         f = connectivity_fractions(faults_network)
-        assert f['CI'] == pytest.approx(0.733, abs=0.001)
-        assert f['CY'] == pytest.approx(0.244, abs=0.001)
-        assert f['CX'] == pytest.approx(0.023, abs=0.001)
+        assert f['CI'] == pytest.approx(0.751, abs=0.001)
+        assert f['CY'] == pytest.approx(0.249, abs=0.001)
+        assert f['CX'] == 0.0
 
-    def test_x_nodes_stable_across_snap_radii(self):
-        """X-nodes are geometry-based and shouldn't change with snap_radius."""
+    def test_x_nodes_only_lose_overshoots_as_snap_radius_grows(self):
+        """The 9 geometric crossings of Faults_LiDAR are all overshoots: one
+        is longer than 0.5, the others are within 0.5 of the crossed trace."""
         x_counts = []
-        for sr in [0.5, 1.0, 2.0, 5.0]:
+        for sr in [0.0, 0.5, 1.0, 2.0, 5.0]:
             net = load_node_file(FAULTS_FILE)
             classify_nodes(net, snap_radius=sr)
             x_counts.append(len(net.nodes_X))
-        assert all(c == 9 for c in x_counts)
+        assert x_counts == [9, 1, 0, 0, 0]
 
     def test_censored_removes_four_i_nodes(self):
         net = load_node_file(FAULTS_FILE)
@@ -284,7 +333,7 @@ class TestFaultsLiDARReference:
 class TestBuildGraph:
     def test_graph_node_count(self, faults_network):
         G = build_graph(faults_network)
-        assert G.number_of_nodes() == 390  # 286 + 95 + 9
+        assert G.number_of_nodes() == 381  # 286 + 95 + 0
 
     def test_all_nodes_have_type(self, faults_network):
         G = build_graph(faults_network)
@@ -297,7 +346,7 @@ class TestBuildGraph:
         types = [d['type'] for _, d in G.nodes(data=True)]
         assert types.count('I') == 286
         assert types.count('Y') == 95
-        assert types.count('X') == 9
+        assert types.count('X') == 0
 
     def test_graph_stored_on_network(self, faults_network):
         G = build_graph(faults_network)

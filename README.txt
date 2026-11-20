@@ -551,8 +551,8 @@ Things to keep in mind
 
   - Faults_LiDAR.txt is far below the percolation threshold (0.083
     intersections per line on whole traces), so a fitted lambda with the
-    default threshold gives lambda = 0 and K = 0.  Its observed C_L (1.09) is
-    13x the random-network estimate, so the C_L warning also appears.
+    default threshold gives lambda = 0 and K = 0.  Its observed C_L (1.00) is
+    12x the random-network estimate, so the C_L warning also appears.
   - Walsh closure is strong: with the Geomechanics defaults (100 and 50
     MPa), almost every aperture closes to the 1e-6 m floor.  Brown & Bruhn's
     examples use stresses of 0.5-16 MPa.

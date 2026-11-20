@@ -412,7 +412,8 @@ with one safeguard.
    ⟨A_ex⟩ uses ⟨LᵢLⱼ⟩.
 
 **The safeguard.** On Faults_LiDAR the map itself shows C_L = 1.09
-connections per line, but random sticks of the same lengths and orientations
+connections per line (1.00 since 2026-11-20, when overshoots within the snap
+radius stopped counting as X-nodes; the conclusion is unchanged), but random sticks of the same lengths and orientations
 would give only 0.080 intersections per line. That is 14× fewer. Real fault
 maps are clustered, and many fractures abut others at Y-nodes, so they
 are far better connected than the random-position model predicts. Here the

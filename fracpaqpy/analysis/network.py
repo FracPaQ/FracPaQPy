@@ -7,6 +7,10 @@ Algorithm (I/Y/X node classification):
 2. For each trace endpoint, compute distance to all other traces.
    If within snap_radius of another trace → Y-node.
 3. Remaining endpoints → I-nodes.
+4. Overshoots: a trace that crosses another and ends just beyond it, within
+   snap_radius, is an abutment traced slightly too long.  Its crossing is
+   not an X-node; the end is the Y-node, as for an undershoot (FracPaQ 2.8
+   User Guide, Figs 26-27).
 
 Intersection math follows lineSegmentIntersect.m (Erdem 2010).
 Point-to-segment distance follows distancePointEdge.m (Legland 2004).
@@ -58,6 +62,11 @@ def classify_nodes(network, snap_radius=1.0, censored=False):
     # Step 2 — Y / I classification of every trace endpoint
     y_nodes, i_nodes = _classify_endpoints(
         network, seg_xy, trace_ids, is_first, is_last, snap_radius,
+    )
+
+    # Step 2b — an overshoot within snap_radius is a Y-node, not X + Y
+    x_nodes, x_trace_pairs = _remove_overshoot_x_nodes(
+        network, x_nodes, x_trace_pairs, snap_radius,
     )
 
     # Step 3 — optionally remove boundary I-nodes (censoring)
@@ -211,8 +220,10 @@ def build_dual_graph(network, snap_radius=1.0):
 
     seg_xy, trace_ids, is_first, is_last = _build_segment_array(network)
 
-    # X-type connections (interior crossings)
-    _, x_pairs = _find_x_nodes(seg_xy, trace_ids, is_first, is_last)
+    # X-type connections (interior crossings), without overshoots within
+    # snap_radius, which are Y-type connections (as in classify_nodes)
+    x_nodes, x_pairs = _find_x_nodes(seg_xy, trace_ids, is_first, is_last)
+    _, x_pairs = _remove_overshoot_x_nodes(network, x_nodes, x_pairs, snap_radius)
 
     # Y-type connections (endpoint near another trace)
     y_pairs = _find_y_trace_pairs(network, seg_xy, trace_ids, snap_radius)
@@ -733,6 +744,69 @@ def _find_x_nodes(seg_xy, trace_ids, is_first, is_last):
     x_pairs = [x_pairs[i] for i in keep_idx]
 
     return x_nodes, x_pairs
+
+
+def _remove_overshoot_x_nodes(network, x_nodes, x_pairs, snap_radius):
+    """Drop X-nodes that are overshoots of an abutment (approved by Roberto,
+    2026-11-20, following FracPaQ 2.8).
+
+    The X-node where trace *t* crosses trace *o* is an overshoot when one end
+    E of *t* lies within *snap_radius* of *o*, the X-node is the crossing of
+    *t* with *o* nearest to E along *t*, and every node of *t* between the
+    crossing and E also lies within *snap_radius* of *o* (the tail beyond
+    the crossing stays close to *o*).  E is then a Y-node (Step 2), exactly
+    as if *t* had stopped short of *o*, so the crossing is not counted again
+    as an X-node.
+
+    Returns the filtered ``(x_nodes, x_pairs)``.
+    """
+    if not x_nodes:
+        return x_nodes, x_pairs
+    traces = {t.trace_id: t for t in network.traces}
+
+    def segs_of(trace):
+        return np.array([[s.nodes[0, 0], s.nodes[0, 1], s.nodes[1, 0], s.nodes[1, 1]]
+                         for s in trace.segments], dtype=float)
+
+    def dist_to(point, segs):
+        return float(np.min(_point_to_segments_distance(point, segs)[0]))
+
+    def position_along(trace, segs, point):
+        """Distance from the start of *trace* to *point* (a point on it)."""
+        dists, pos = _point_to_segments_distance(point, segs)
+        k = int(np.argmin(dists))
+        lengths = [s.length for s in trace.segments]
+        return float(sum(lengths[:k]) + pos[k] * lengths[k]), k
+
+    # Positions of every crossing along each of its two traces
+    seg_cache = {}
+    by_pair = {}                      # (t, o) -> [(s_along_t, k_seg, index)]
+    for idx, (xy, (ta, tb)) in enumerate(zip(x_nodes, x_pairs)):
+        for t, o in ((ta, tb), (tb, ta)):
+            if t not in seg_cache:
+                seg_cache[t] = segs_of(traces[t])
+            s_along, k = position_along(traces[t], seg_cache[t], np.asarray(xy))
+            by_pair.setdefault((t, o), []).append((s_along, k, idx))
+
+    drop = set()
+    for (t, o), crossings in by_pair.items():
+        trace = traces[t]
+        if o not in seg_cache:
+            seg_cache[o] = segs_of(traces[o])
+        o_segs = seg_cache[o]
+        for at_start in (True, False):
+            end = trace.nodes[0] if at_start else trace.nodes[-1]
+            if dist_to(end, o_segs) > snap_radius:
+                continue
+            # Crossing of t with o nearest to this end, along t
+            s_along, k, idx = (min(crossings) if at_start else max(crossings))
+            # Nodes of t strictly between the crossing and the end
+            tail = trace.nodes[1:k + 1] if at_start else trace.nodes[k + 1:-1]
+            if all(dist_to(node, o_segs) <= snap_radius for node in tail):
+                drop.add(idx)
+
+    keep = [i for i in range(len(x_nodes)) if i not in drop]
+    return [x_nodes[i] for i in keep], [x_pairs[i] for i in keep]
 
 
 def _classify_endpoints(network, seg_xy, trace_ids, is_first, is_last,
