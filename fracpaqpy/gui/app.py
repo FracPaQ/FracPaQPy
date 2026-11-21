@@ -336,15 +336,24 @@ class FracPaQApp:
         box = self._settings(f)
         ttk.Radiobutton(box, text="Constant aperture", variable=self.vars["aperture_mode"],
                         value="constant").grid(row=0, column=0, columnspan=3, sticky="w")
-        self._row(box, 1, "    aperture", "aperture", 10, "map units")
+        self._row(box, 1, "    aperture", "aperture", 10, "m")
         ttk.Radiobutton(box, text="Aperture = factor x length ^ exponent",
                         variable=self.vars["aperture_mode"],
                         value="power_law").grid(row=2, column=0, columnspan=3, sticky="w")
         self._row(box, 3, "    factor", "aperture_factor", 10)
         self._row(box, 4, "    exponent", "aperture_exponent", 10)
         self._row(box, 5, "Connectivity", "connectivity", 10, "lambda")
+        self._row(box, 6, "Metres per map unit", "metres_per_unit", 10,
+                  "required (lengths, apertures in m)")
+        ttk.Label(box, text="K shown in").grid(row=7, column=0, sticky="w")
+        radios = ttk.Frame(box)
+        radios.grid(row=7, column=1, columnspan=2, sticky="w")
+        for value, text in (("m2", "m\u00b2"), ("D", "darcy"), ("mD", "millidarcy")):
+            ttk.Radiobutton(radios, text=text, variable=self.vars["k_unit"],
+                            value=value).pack(side=tk.LEFT)
         self._plot_buttons(f, "perm", 1)
-        self._note(f, 2, "Oda (1986) crack tensor with parallel-plate flow.")
+        self._note(f, 2, "Oda (1986) crack tensor with parallel-plate flow, in SI units "
+                         "(K in m\u00b2; 1 D = 9.869e-13 m\u00b2).")
 
     # ---------------------------------------------------------------- running
     def _set_loaded_state(self):

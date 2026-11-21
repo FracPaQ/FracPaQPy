@@ -32,8 +32,11 @@ def window(qapp):
 def loaded(qapp):
     """One window with Faults_LiDAR.txt loaded, shared by a module's tests."""
     from fracpaqpy.gui.qt_app import FracPaQWindow
+    from fracpaqpy.gui.controller import UNITS
     w = FracPaQWindow()
     w.show()
+    # Faults_LiDAR is in metres; permeability needs a length unit (2026-11-21)
+    w.widgets["unit"].setCurrentIndex(UNITS.index("m"))
     w.load(os.path.abspath(DATA))
     w.wait_idle()
     assert w.last_error is None, w.last_error

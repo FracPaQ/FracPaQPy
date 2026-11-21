@@ -458,8 +458,8 @@ sigma2               50.0       Minimum principal stress (for geomechanics).
 theta                0.0        Orientation of sigma1 from North, degrees
                                 (0-360).
 
-aperture             1e-3       Constant fracture aperture in map units (for
-                                permeability estimation).
+aperture             1e-3       Constant fracture aperture, in metres when
+                                metres_per_unit is given (always in the GUI).
 aperture_factor      None       Power-law aperture scaling: t = factor * L^exp.
 aperture_exponent    None       Set both factor and exponent to enable scaling.
 connectivity         1.0        Lambda, the Oda (1986) connectivity / finite-
@@ -569,10 +569,18 @@ codes and records every scientific decision behind these options.
 Units
 -----
 
-Without stress-dependent aperture, nothing is converted: apertures are in
-map units and K in map units squared, as before.  With closure or dilation,
-stresses are in MPa and lengths are converted to metres with
-metres_per_unit; the result's warnings list states this assumption.
+Permeability is an area: K is computed in SI units, m^2.  In the graphical
+interface it needs a length unit (mm, cm, m or km on the Data tab, or a
+typed metres per map unit): lengths, apertures and the tanh c2 are then in
+metres, and K in m^2.  Without one the K plots cannot be drawn (the fabric
+tensor, which has no unit, still can).  K can be shown in m^2, darcy or
+millidarcy (1 D = 9.869233e-13 m^2); matrix permeability is typed in the
+same unit.  Stresses are in MPa.
+
+In Python, compute_permeability(metres_per_unit=...) does the conversion;
+without it (allowed only without closure or slip) everything stays in map
+units and K in map units squared.  plot_permeability_polar(k_unit="D")
+shows K in darcy.
 
 Things to keep in mind
 ----------------------

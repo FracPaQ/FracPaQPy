@@ -54,7 +54,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QC
 # (the controller builds plain Figure objects, never pyplot figures).
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 
-from .controller import ACTIONS_BY_ID, DEFAULTS, TABS, UNIT_NAMES, UNITS, ParamError, Session
+from .controller import (ACTIONS_BY_ID, DEFAULTS, METRES_PER_UNIT, TABS, UNIT_NAMES, UNITS,
+                         ParamError, Session)
 # Import the analysis and plotting modules here, in the main thread, rather
 # than for the first time inside a worker thread.
 from .. import plotting  # noqa: F401
@@ -726,24 +727,39 @@ class FracPaQWindow(QMainWindow):
 
     def _page_flow(self, pl, gid):
         w = self.widgets
+        f = self._box(pl, "Units", "Permeability is computed in SI units: lengths and "
+                                   "apertures in metres, K in m\u00b2 (1 D = 9.869e-13 "
+                                   "m\u00b2). It needs a length unit.")
+        mpu = self._number("metres_per_unit", "Blank: taken from the length unit on the "
+                                              "Data tab (mm, cm, m or km)")
+        mpu.setPlaceholderText("from the length unit")
+        f.addRow("Metres per map unit", mpu)
+        f.addRow("K shown in", self._radios("k_unit", [("m2", "m\u00b2"), ("D", "darcy"),
+                                                       ("mD", "millidarcy")]))
+        self.unit_warning = QLabel()
+        self.unit_warning.setWordWrap(True)
+        self.unit_warning.setStyleSheet("color: #b35900;")
+        f.addRow(self.unit_warning)
+        mpu.textChanged.connect(lambda _: self._sync_k_unit())
+
         f = self._box(pl, "Aperture", "Oda (1986) crack tensor with parallel-plate flow. "
-                                      "Apertures in map units, or in metres when the "
-                                      "aperture is stress dependent.")
+                                      "Apertures and lengths in metres.")
         modes = self._radios("aperture_mode", [("constant", "constant"),
                                                ("power_law", "power law"),
                                                ("tanh", "tanh")])
         f.addRow("Mode", modes)
-        f.addRow("Aperture", self._number("aperture", "Constant aperture"))
+        f.addRow("Aperture (m)", self._number("aperture", "Constant aperture, in metres"))
         f.addRow("Factor", self._number("aperture_factor",
-                                        "aperture = factor x length ^ exponent"))
+                                        "aperture = factor x length ^ exponent "
+                                        "(aperture and length in metres)"))
         f.addRow("Exponent", self._number("aperture_exponent",
                                           "aperture = factor x length ^ exponent",
                                           positive=False))
         tanh_tip = ("aperture = c0 + c1 tanh(length / c2) (Brown & Bruhn 1998): linear "
-                    "for short fractures, tending to c0 + c1 for long ones")
-        f.addRow("tanh c0", self._number("tanh_c0", tanh_tip))
-        f.addRow("tanh c1", self._number("tanh_c1", tanh_tip))
-        f.addRow("tanh c2", self._number("tanh_c2", tanh_tip))
+                    "for short fractures, tending to c0 + c1 for long ones; all in metres")
+        f.addRow("tanh c0 (m)", self._number("tanh_c0", tanh_tip))
+        f.addRow("tanh c1 (m)", self._number("tanh_c1", tanh_tip))
+        f.addRow("tanh c2 (m)", self._number("tanh_c2", tanh_tip))
         f.addRow("Length used", self._radios("scale_with", [("segment", "segment"),
                                                             ("trace", "whole trace")]))
         w["scale_with"]["segment"].setToolTip(
@@ -767,8 +783,8 @@ class FracPaQWindow(QMainWindow):
                          "sticks, about 3.6 (Balberg et al. 1984)"))
 
         f = self._box(pl, "Matrix permeability",
-                      "Unticked: impermeable host rock. Same units as K; added to the "
-                      "fracture tensor.")
+                      "Unticked: impermeable host rock. In the unit K is shown in "
+                      "(m\u00b2, D or mD); added to the fracture tensor.")
         f.addRow(self._check("matrix_on", "Add matrix permeability"))
         f.addRow("k max", self._number("matrix_kmax"))
         f.addRow("k min", self._number("matrix_kmin"))
@@ -777,8 +793,7 @@ class FracPaQWindow(QMainWindow):
 
         f = self._box(pl, "Stress-dependent aperture",
                       "Brown & Bruhn (1998). Sigma 1, sigma 2 and the sigma 1 azimuth are "
-                      "those of the Geomechanics group, in MPa. Lengths are converted to "
-                      "metres; apertures are then in metres and K in m\u00b2.")
+                      "those of the Geomechanics group, in MPa.")
         f.addRow(self._check("closure_on", "Closure under normal stress (Walsh)"))
         f.addRow(self._check("slip_on", "Dilation of slipping fractures (tau > mu sigma n)"))
         f.addRow("C", self._number("slip_C", "Roughness scale factor (Brown 1995)"))
@@ -787,15 +802,6 @@ class FracPaQWindow(QMainWindow):
         f.addRow("beta", self._number("slip_beta", "Slip as a fraction of fracture length"))
         f.addRow("Slipped aperture", self._radios("slip_rule", [
             ("variance", "variances add"), ("table1", "t0 + 3 sigma (B&B98)")]))
-        mpu = self._number("metres_per_unit", "Blank: taken from the length unit on the "
-                                              "Data tab (mm, cm, m or km)")
-        mpu.setPlaceholderText("from the length unit")
-        f.addRow("Metres per map unit", mpu)
-        self.unit_warning = QLabel()
-        self.unit_warning.setWordWrap(True)
-        self.unit_warning.setStyleSheet("color: #b35900;")
-        f.addRow(self.unit_warning)
-
         def sync():
             mode = next(v for v, b in w["aperture_mode"].items() if b.isChecked())
             w["aperture"].setEnabled(mode == "constant")
@@ -814,12 +820,6 @@ class FracPaQWindow(QMainWindow):
                 w[k].setEnabled(slip)
             for b in w["slip_rule"].values():
                 b.setEnabled(slip)
-            stress = slip or w["closure_on"].isChecked()
-            w["metres_per_unit"].setEnabled(stress)
-            self.unit_warning.setVisible(stress)
-            self.unit_warning.setText(
-                "Warning: stresses are read in MPa and lengths converted with the "
-                "metres per map unit; check both before trusting K.")
         for key in ("aperture_mode", "connectivity_mode"):
             for b in w[key].values():
                 b.toggled.connect(sync)
@@ -898,10 +898,40 @@ class FracPaQWindow(QMainWindow):
                 out[key] = w.text()
         return out
 
+    # Plots that show K (in m\u00b2 or darcy) need a length unit (2026-11-21).
+    K_ACTIONS = ("perm_polar", "perm_summary")
+
+    def has_length_unit(self):
+        """True when metres per map unit is known: typed, or from the unit."""
+        typed = self.widgets["metres_per_unit"].text().strip()
+        if typed:
+            try:
+                return float(typed) > 0
+            except ValueError:
+                return False
+        return self.widgets["unit"].currentData() in METRES_PER_UNIT
+
+    def _sync_k_unit(self):
+        has = self.has_length_unit()
+        ok = self.session.loaded and not self.busy
+        for aid in self.K_ACTIONS:
+            self.plot_buttons[aid].setEnabled(ok and has)
+            check = self.plot_checks[aid]
+            if not has:
+                check.setChecked(False)
+            check.setEnabled(has)
+        for b in self.widgets["k_unit"].values():
+            b.setEnabled(has)
+        self.unit_warning.setVisible(not has)
+        self.unit_warning.setText(
+            "Set the length unit on the Data tab (mm, cm, m or km), or type the metres "
+            "per map unit, to compute K. Without it only the fabric tensor is drawn.")
+
     def _update_enabled(self):
         ok = self.session.loaded and not self.busy
         for w in self.needs_data:
             w.setEnabled(ok)
+        self._sync_k_unit()
         self.browse_btn.setEnabled(not self.busy)
         self.act_open.setEnabled(not self.busy)
         if ok:
@@ -1052,6 +1082,7 @@ class FracPaQWindow(QMainWindow):
         return (str(p["scale"]).strip(), bool(p["y_is_north"]), p["unit"])
 
     def _unit_changed(self):
+        self._sync_k_unit()
         u = self.widgets["unit"].currentData()
         self.scale_label.setText(f"Scaling\n({u or 'units'} per pixel)")
         self._reload_if_changed()

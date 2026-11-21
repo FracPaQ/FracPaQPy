@@ -72,7 +72,7 @@ def test_every_action_through_the_ui(loaded, action_id):
     loaded.wait_idle()
     assert loaded.last_error is None, loaded.last_error
     if action_id == "graph_metrics":                         # a table, no figure
-        assert loaded.result("Network", "Dual nodes") == 214
+        assert loaded.result("Network", "Dual n_nodes") == 214   # set by graph_metrics
     else:
         tab = loaded.plot_tabs[action_id]
         assert isinstance(tab, PlotTab)
@@ -90,7 +90,9 @@ def test_reference_values_in_results_table(loaded):
     assert r("Network", "CI") == pytest.approx(0.668, abs=5e-4)
     assert r("Network", "CY") == pytest.approx(0.332, abs=5e-4)
     assert r("Network", "CX") == 0.0
-    assert r("Network", "Dual edges") == 85
+    # set by graph_metrics itself ("Dual edges" comes only from the dual
+    # graph plots, so it depended on an earlier test having drawn one)
+    assert r("Network", "Dual n_edges") == 85
     assert r("MLE statistics", "xmin") == pytest.approx(18.94, abs=0.01)
     assert r("MLE statistics", "alpha") == pytest.approx(2.40, abs=0.005)
     assert r("Permeability", "K_max") == pytest.approx(1.07e-12, rel=5e-3)
@@ -374,11 +376,77 @@ def test_flow_widgets_enable(loaded):
     w["slip_on"].setChecked(True)
     try:
         assert w["tanh_c1"].isEnabled() and w["slip_C"].isEnabled()
-        assert w["metres_per_unit"].isEnabled() and not loaded.unit_warning.isHidden()
+        assert w["metres_per_unit"].isEnabled()
     finally:
         w["aperture_mode"]["constant"].setChecked(True)
         w["slip_on"].setChecked(False)
-    assert loaded.unit_warning.isHidden()
+    assert loaded.unit_warning.isHidden()            # unit m is set
+
+
+def test_k_plots_need_a_length_unit(loaded):
+    """Without a length unit the K plots cannot be drawn or ticked; the fabric
+    tensor (no unit) still can (2026-11-21)."""
+    from fracpaqpy.gui.controller import UNITS
+    w = loaded.widgets
+    w["unit"].blockSignals(True)                    # no reload of the file
+    w["unit"].setCurrentIndex(UNITS.index(""))
+    loaded._sync_k_unit()
+    try:
+        assert not loaded.unit_warning.isHidden()
+        for aid in loaded.K_ACTIONS:
+            assert not loaded.plot_buttons[aid].isEnabled()
+            assert not loaded.plot_checks[aid].isEnabled()
+        assert loaded.plot_buttons["fabric_polar"].isEnabled()
+        w["metres_per_unit"].setText("0.001")       # typed: enough
+        assert all(loaded.plot_buttons[a].isEnabled() for a in loaded.K_ACTIONS)
+    finally:
+        w["metres_per_unit"].setText("")
+        w["unit"].setCurrentIndex(UNITS.index("m"))
+        w["unit"].blockSignals(False)
+        loaded._sync_k_unit()
+    assert loaded.plot_buttons["perm_polar"].isEnabled()
+
+
+def test_permeability_refused_without_unit(loaded):
+    p = loaded.params()
+    unit = loaded.session.unit
+    loaded.session.unit = ""
+    try:
+        with pytest.raises(controller.ParamError, match="needs a length unit"):
+            loaded.session.run("perm_polar", p)
+        out = loaded.session.run("fabric_polar", p)            # no unit needed
+        assert "tr(F2)" in out.values and "K_max" not in out.values
+    finally:
+        loaded.session.unit = unit
+
+
+@pytest.mark.parametrize("k_unit, factor", [("m2", 1.0), ("D", 9.869233e-13),
+                                            ("mD", 9.869233e-16)])
+def test_k_shown_in_darcy(loaded, k_unit, factor):
+    p = dict(loaded.params(), k_unit=k_unit)
+    out = loaded.session.run("perm_polar", p)
+    assert out.values["K_max"] == pytest.approx(1.072e-12 / factor, rel=1e-3)
+    assert out.values["K unit"] == {"m2": "m\u00b2", "D": "D", "mD": "mD"}[k_unit]
+
+
+def test_matrix_typed_in_display_unit(loaded):
+    """1e-13 m2 typed as 0.1013 D gives the same K (B&B reference row)."""
+    base = dict(loaded.params(), matrix_on=True, matrix_azimuth=60.0)
+    a = loaded.session.run("perm_polar", dict(base, k_unit="m2", matrix_kmax="1e-13",
+                                              matrix_kmin="1e-14"))
+    b = loaded.session.run("perm_polar", dict(base, k_unit="mD",
+                                              matrix_kmax=str(1e-13 / 9.869233e-16),
+                                              matrix_kmin=str(1e-14 / 9.869233e-16)))
+    assert a.values["K_max"] == pytest.approx(1.141e-12, rel=1e-3)
+    assert b.values["K_max"] * 9.869233e-16 == pytest.approx(a.values["K_max"], rel=1e-9)
+
+
+def test_mm_map_computed_in_metres(loaded):
+    """The same map read as mm: lengths 1000x shorter in metres, so the tanh
+    aperture changes whether or not closure is ticked (2026-11-21)."""
+    p = dict(loaded.params(), aperture_mode="tanh", metres_per_unit="0.001")
+    out = loaded.session.run("perm_polar", p)
+    assert out.values["K_max"] == pytest.approx(1.95e-20, rel=0.01)
 
 
 def test_flow_fit_threshold(loaded):
@@ -400,7 +468,7 @@ def test_flow_stress_needs_metres(loaded):
     unit = loaded.session.unit
     loaded.session.unit = ""
     try:
-        with pytest.raises(controller.ParamError, match="Metres per map unit"):
+        with pytest.raises(controller.ParamError, match="needs a length unit"):
             loaded.session.run("perm_polar", p)
         p["metres_per_unit"] = "1"
         out = loaded.session.run("perm_polar", p)

@@ -150,6 +150,7 @@ DEFAULTS = {
     "slip_beta": "0.001",
     "slip_rule": "variance",
     "metres_per_unit": "",
+    "k_unit": "m2",
     "dpi": "300",
 }
 
@@ -159,6 +160,10 @@ DEFAULTS = {
 # nothing is converted. "" means unspecified (no unit shown).
 UNITS = ["", "px", "mm", "cm", "m", "km"]
 METRES_PER_UNIT = {"mm": 1e-3, "cm": 1e-2, "m": 1.0, "km": 1e3}
+# Permeability is computed in m² (SI); it can be shown in darcy (2026-11-21,
+# Roberto).  1 D = 9.869233e-13 m².  Value shown = K / factor.
+DARCY = 9.869233e-13
+K_UNITS = {"m2": (1.0, "m²"), "D": (DARCY, "D"), "mD": (DARCY * 1e-3, "mD")}
 UNIT_NAMES = {"": "(none)", "px": "pixels (px)", "mm": "millimetres (mm)",
               "cm": "centimetres (cm)", "m": "metres (m)", "km": "kilometres (km)"}
 
@@ -474,23 +479,40 @@ class Session:
             return compute_geomechanics(self._require(), sigma1=s1, sigma2=s2, theta=theta)
         return self._cached("geomech", (s1, s2, theta), compute)
 
-    def metres_per_unit(self, params):
-        """Metres per map unit: the typed value, or from the length unit."""
+    def metres_per_unit(self, params, required=True):
+        """Metres per map unit: the typed value, or from the length unit.
+
+        Permeability is always computed in metres (K in m²), so it needs one
+        (2026-11-21, Roberto); with *required* False, None when there is none.
+        """
         value = _float(params, "metres_per_unit", "Metres per map unit", positive=True,
                        allow_blank=True)
         if value is None:
             value = METRES_PER_UNIT.get(self.unit)
-        if value is None:
+        if value is None and required:
             raise ParamError(
-                "Metres per map unit: required with stress-dependent aperture. Enter it, "
-                "or set the length unit (mm, cm, m or km) on the Data tab.")
+                "Permeability needs a length unit: set it on the Data tab (mm, cm, m "
+                "or km), or type the metres per map unit in the Fluid flow group.")
         return value
 
-    def permeability(self, params):
+    @staticmethod
+    def k_unit(params):
+        """(factor, label) of the unit K is shown in: m², D or mD."""
+        return K_UNITS[_choice(params, "k_unit", tuple(K_UNITS))]
+
+    def permeability(self, params, need_unit=True):
+        """Permeability in SI units (lengths, apertures in m; K in m²).
+
+        *need_unit* False (fabric tensor only, which has no unit): without a
+        length unit the result is in map units and its K must not be shown.
+        """
         mode = _choice(params, "aperture_mode", ("constant", "power_law", "tanh"))
         scale_with = _choice(params, "scale_with", ("segment", "trace"))
         cmode = _choice(params, "connectivity_mode", ("fixed", "fit"))
         kwargs = dict(scale_with=scale_with)
+        mpu = self.metres_per_unit(params, required=need_unit)
+        if mpu is not None:
+            kwargs["metres_per_unit"] = mpu
         if cmode == "fixed":
             # lambda in [0, 1]: K = (lambda/12)(tr(P) I - P) keeps the 1/12 of the
             # cubic law separate; 0 = disconnected network, 1 = infinitely long,
@@ -518,12 +540,15 @@ class Session:
                 _float(params, "tanh_c1", "tanh c1", minimum=0.0),
                 _float(params, "tanh_c2", "tanh c2", positive=True))
         if _bool(params, "matrix_on"):
+            # typed in the unit K is shown in (m², D or mD), used in m²
+            factor = self.k_unit(params)[0]
             kmax = _float(params, "matrix_kmax", "Matrix k max", minimum=0.0)
             kmin = _float(params, "matrix_kmin", "Matrix k min", minimum=0.0)
             if kmax < kmin:
                 raise ParamError("Matrix permeability: k max must be >= k min.")
             kwargs["matrix_permeability"] = (
-                kmax, kmin, _float(params, "matrix_azimuth", "Matrix k max azimuth"))
+                kmax * factor, kmin * factor,
+                _float(params, "matrix_azimuth", "Matrix k max azimuth"))
         closure, slip = _bool(params, "closure_on"), _bool(params, "slip_on")
         if closure or slip:
             # Same stresses as the Geomechanics group, in MPa.
@@ -533,7 +558,6 @@ class Session:
                 raise ParamError("Sigma 1 must be greater than or equal to sigma 2.")
             kwargs["stress"] = (s1, s2, _float(params, "theta", "Sigma 1 azimuth"))
             kwargs["closure"] = closure
-            kwargs["metres_per_unit"] = self.metres_per_unit(params)
             if slip:
                 D = _float(params, "slip_D", "Fractal dimension D")
                 if not 2.0 < D < 3.0:
@@ -547,6 +571,10 @@ class Session:
                     ("mu", _float(params, "slip_mu", "Friction mu", minimum=0.0)),
                     ("beta", beta))
                 kwargs["slip_rule"] = _choice(params, "slip_rule", ("variance", "table1"))
+        if mpu is None:
+            # fabric tensor only (no length unit): stress options need metres
+            for k in ("stress", "closure", "slip", "slip_rule"):
+                kwargs.pop(k, None)
         key = tuple(sorted(kwargs.items()))
         if cmode == "fit":
             # connections per line need the classified I-Y-X nodes
@@ -892,10 +920,17 @@ class Session:
         return self._tendency_rose(params, "dilation")
 
     # -------------------------------------------------------- permeability
-    def _perm_text(self, p):
+    def _perm_text(self, p, params, show_k=True):
         ratio = f"{p.K_max / p.K_min:.2f}" if p.K_min > 0 else "inf"
-        lines = [f"Permeability: K_max = {p.K_max:.3e}, K_min = {p.K_min:.3e}, "
-                 f"anisotropy {ratio}, K_max azimuth {p.K_max_azimuth:.1f} deg",
+        factor, label = self.k_unit(params)
+        if show_k:
+            head = (f"Permeability: K_max = {p.K_max / factor:.3e} {label}, "
+                    f"K_min = {p.K_min / factor:.3e} {label}, "
+                    f"anisotropy {ratio}, K_max azimuth {p.K_max_azimuth:.1f} deg")
+        else:
+            head = ("Permeability not shown: set a length unit to get K in m² or "
+                    "darcy")
+        lines = [head,
                  f"tr(F2) = {np.trace(p.F2):.4f}, lambda = {p.connectivity:.3f}"
                  + (" (fitted)" if p.connectivity_mode == "fit" else "")]
         if p.intersections_per_line is not None:
@@ -903,6 +938,8 @@ class Session:
                   else f"{p.connections_per_line:.3g}")
             lines.append(f"Intersections per line {p.intersections_per_line:.3g} "
                          f"(random sticks), connections per line C_L {cl} (observed)")
+        if show_k and p.normal_stress is None:
+            lines.append(f"Mean aperture {p.apertures.mean():.3e} m")
         if p.normal_stress is not None:
             lines.append(f"Mean aperture {p.apertures.mean():.3e} m "
                          f"(initial {p.apertures_initial.mean():.3e} m), "
@@ -910,13 +947,14 @@ class Session:
         lines += [f"Warning: {w}" for w in p.warnings]
         return "\n".join(lines)
 
-    @staticmethod
-    def _perm_values(p):
-        out = {"K_max": p.K_max, "K_min": p.K_min,
-               "Anisotropy K_max/K_min": p.K_max / p.K_min if p.K_min > 0 else float("inf"),
-               "K_max azimuth": p.K_max_azimuth,
-               "tr(F2)": float(np.trace(p.F2)),
-               "lambda": p.connectivity}
+    def _perm_values(self, p, params, show_k=True):
+        factor, label = self.k_unit(params)
+        out = {"tr(F2)": float(np.trace(p.F2)), "lambda": p.connectivity}
+        if show_k:
+            out = {"K unit": label, "K_max": p.K_max / factor, "K_min": p.K_min / factor,
+                   "Anisotropy K_max/K_min":
+                       p.K_max / p.K_min if p.K_min > 0 else float("inf"),
+                   "K_max azimuth": p.K_max_azimuth, **out}
         if p.intersections_per_line is not None:
             out["Intersections per line"] = p.intersections_per_line
             out["Connections per line C_L"] = p.connections_per_line
@@ -929,15 +967,18 @@ class Session:
         from ..plotting.permeability_plot import plot_permeability_polar
         p = self.permeability(params)
         fig, ax = self._fig(6.5, 6.5, polar=True)
-        plot_permeability_polar(p, ax=ax)
-        return Output(fig, self._perm_text(p), self._perm_values(p))
+        plot_permeability_polar(p, ax=ax, k_unit=_choice(params, "k_unit", tuple(K_UNITS)))
+        return Output(fig, self._perm_text(p, params), self._perm_values(p, params))
 
     def _fabric_polar(self, params):
         from ..plotting.permeability_plot import plot_fabric_tensor_polar
-        p = self.permeability(params)
+        # the fabric tensor F2 = sum L^2 / A has no unit: no length unit needed
+        show_k = self.metres_per_unit(params, required=False) is not None
+        p = self.permeability(params, need_unit=False)
         fig, ax = self._fig(6.5, 6.5, polar=True)
         plot_fabric_tensor_polar(p, ax=ax)
-        return Output(fig, self._perm_text(p), self._perm_values(p))
+        return Output(fig, self._perm_text(p, params, show_k),
+                      self._perm_values(p, params, show_k))
 
     def _perm_summary(self, params):
         # Same two panels as plotting.permeability_plot.plot_permeability_summary,
@@ -948,8 +989,8 @@ class Session:
         ax1 = fig.add_subplot(1, 2, 1, projection="polar")
         ax2 = fig.add_subplot(1, 2, 2, projection="polar")
         plot_fabric_tensor_polar(p, ax=ax1)
-        plot_permeability_polar(p, ax=ax2)
-        return Output(fig, self._perm_text(p), self._perm_values(p))
+        plot_permeability_polar(p, ax=ax2, k_unit=_choice(params, "k_unit", tuple(K_UNITS)))
+        return Output(fig, self._perm_text(p, params), self._perm_values(p, params))
 
     # ------------------------------------------------------------ exports
     def save_lengths(self, folder):

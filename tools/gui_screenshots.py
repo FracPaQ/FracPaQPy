@@ -11,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from fracpaqpy.gui.controller import UNITS  # noqa: E402
 from fracpaqpy.gui.qt_app import FracPaQWindow, GROUPS, make_app  # noqa: E402
 
 OUT = ROOT / "docs" / "gui_screenshots"
@@ -36,6 +37,8 @@ def main():
         print(OUT / name)
 
     shot("01_empty.png")
+    # Faults_LiDAR is in metres; the K plots need a length unit (2026-11-21)
+    w.widgets["unit"].setCurrentIndex(UNITS.index("m"))
     w.load(str(ROOT / "tests" / "data" / "Faults_LiDAR.txt"))
     w.wait_idle()
     shot("02_loaded_trace_map.png", "maps")
