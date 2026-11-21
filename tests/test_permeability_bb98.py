@@ -153,7 +153,7 @@ class TestLambdaFit:
         net = classify_nodes(lidar, snap_radius=1.0)
         with pytest.warns(PermeabilityWarning, match="more connected"):
             r = compute_permeability(net, connectivity="fit")
-        assert r.connections_per_line == pytest.approx(4 * 95 / 381)   # N_Y + N_X = 95 + 0
+        assert r.connections_per_line == pytest.approx(4 * 142 / 428)  # N_Y + N_X = 142 + 0
 
     def test_above_threshold(self):
         # dense isotropic grid of long sticks: well above percolation

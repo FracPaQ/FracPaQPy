@@ -72,6 +72,15 @@ def plot_node_map(network, ax=None, marker_size=4, title_extra='',
                     markersize=marker_size, label='Y', zorder=4)
         handles.append(h[0])
 
+    censored = getattr(network, 'nodes_censored', [])
+    if censored:
+        # I-nodes removed by boundary censoring: not counted, shown in grey
+        xc, yc = zip(*censored)
+        h = ax.plot(xc, yc, 'x', color='0.45', markersize=marker_size * 1.6,
+                    markeredgewidth=1.2, label=f'censored ({len(censored)})',
+                    zorder=3)
+        handles.append(h[0])
+
     ax.set_aspect('equal')
     ax.grid(True, alpha=0.3)
     ax.set_xlabel('X')

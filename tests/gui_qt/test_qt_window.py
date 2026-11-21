@@ -86,9 +86,9 @@ def test_reference_values_in_results_table(loaded):
         loaded.wait_idle()
     r = loaded.result
     assert (r("Network", "I-nodes"), r("Network", "Y-nodes"), r("Network", "X-nodes")) == \
-        (286, 95, 0)
-    assert r("Network", "CI") == pytest.approx(0.751, abs=5e-4)
-    assert r("Network", "CY") == pytest.approx(0.249, abs=5e-4)
+        (286, 142, 0)                    # Y counted per trace end (2026-11-21)
+    assert r("Network", "CI") == pytest.approx(0.668, abs=5e-4)
+    assert r("Network", "CY") == pytest.approx(0.332, abs=5e-4)
     assert r("Network", "CX") == 0.0
     assert r("Network", "Dual edges") == 85
     assert r("MLE statistics", "xmin") == pytest.approx(18.94, abs=0.01)
@@ -98,8 +98,8 @@ def test_reference_values_in_results_table(loaded):
     assert r("Permeability", "Anisotropy K_max/K_min") == pytest.approx(11.2, abs=0.05)
     assert r("Permeability", "tr(F2)") == pytest.approx(0.247, abs=5e-4)
     log = loaded.log.toPlainText()
-    assert "I = 286, Y = 95, X = 0" in log
-    assert "CI = 0.751, CY = 0.249, CX = 0.000" in log
+    assert "I = 286, Y = 142, X = 0" in log
+    assert "CI = 0.668, CY = 0.332, CX = 0.000" in log
 
 
 def test_run_ticked_draws_all_ticked(loaded):

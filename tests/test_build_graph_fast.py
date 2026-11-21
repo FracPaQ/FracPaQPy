@@ -3,6 +3,9 @@ build_graph() was vectorised on 2026-11-20 (190 s -> seconds on Altamura,
 4481 traces).  These tests rebuild the graph with the original per-node,
 per-segment loops and require an identical result: same nodes in the same
 order, same edges, same edge attributes.
+
+Since 2026-11-21 a Y end is also placed on the trace it abuts (nearest
+segment of another trace); the reference does that with plain loops too.
 """
 
 import os
@@ -64,6 +67,24 @@ def _build_graph_reference(network):
         for pt in pts:
             G.add_node(pt, type=kind)
             all_nodes.append(pt)
+    extra = {t.trace_id: [] for t in network.traces}     # abutting Y-nodes
+    for trace in network.traces:
+        for xy in (trace.nodes[0], trace.nodes[-1]):
+            node = _snap_to_nearest(np.array(xy), all_nodes)
+            if G.nodes[node]["type"] != "Y":
+                continue
+            best = (np.inf, None, None)
+            for other in network.traces:
+                if other.trace_id == trace.trace_id:
+                    continue
+                cum = 0.0
+                for seg in other.segments:
+                    d, pos = _point_to_segment_distance_single(np.array(xy), seg.nodes)
+                    if d < best[0]:
+                        best = (d, other.trace_id, cum + pos * seg.length)
+                    cum += seg.length
+            if best[1] is not None:
+                extra[best[1]].append((best[2], node))
     for trace in network.traces:
         start = _snap_to_nearest(np.array(trace.nodes[0]), all_nodes)
         end = _snap_to_nearest(np.array(trace.nodes[-1]), all_nodes)
@@ -74,7 +95,8 @@ def _build_graph_reference(network):
                 if d < 1e-6:
                     x_on_trace.append((_distance_along_trace(trace, np.array(xn)), xn))
                     break
-        ordered = [(0.0, start)] + x_on_trace + [(trace.polyline_length, end)]
+        ordered = ([(0.0, start), (trace.polyline_length, end)] + extra[trace.trace_id]
+                   + x_on_trace)
         ordered.sort(key=lambda t: t[0])
         for k in range(len(ordered) - 1):
             if ordered[k][1] != ordered[k + 1][1]:

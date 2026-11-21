@@ -254,6 +254,58 @@ class TestBoundaryCensoring:
         classify_nodes(net2, snap_radius=0.5, censored=False)
         assert len(net1.nodes_I) == len(net2.nodes_I)
 
+    # Boundary band (2026-11-21): box 0-100 x 0-100 set by the first trace
+    BAND_TRACES = [
+        [[0, 0], [100, 100]],        # both ends exactly on the box
+        [[3, 50], [20, 50]],         # start 3 from xmin
+        [[50, 96], [50, 80]],        # start 4 from ymax
+        [[60, 30], [70, 20]],        # interior, off the diagonal
+    ]
+
+    @pytest.mark.parametrize("tol, n_removed", [(0.0, 2), (3.0, 3), (4.0, 4), (10.0, 4)])
+    def test_boundary_tolerance(self, tol, n_removed):
+        net = classify_nodes(_make_network(self.BAND_TRACES), snap_radius=0.5,
+                             censored=True, boundary_tolerance=tol)
+        assert len(net.nodes_censored) == n_removed
+        assert len(net.nodes_I) + len(net.nodes_censored) == 8
+
+    def test_tolerance_ignored_without_censoring(self):
+        net = classify_nodes(_make_network(self.BAND_TRACES), snap_radius=0.5,
+                             boundary_tolerance=10.0)
+        assert net.nodes_censored == [] and len(net.nodes_I) == 8
+
+    def test_negative_tolerance_rejected(self):
+        with pytest.raises(ValueError):
+            classify_nodes(_make_network(self.BAND_TRACES), censored=True,
+                           boundary_tolerance=-1.0)
+
+    def test_band_scale_invariant(self):
+        for scale in (0.01, 7.3):
+            net = classify_nodes(_scaled(self.BAND_TRACES, scale), snap_radius=0.5 * scale,
+                                 censored=True, boundary_tolerance=3.0 * scale)
+            assert len(net.nodes_censored) == 3
+
+    def test_censored_ends_stay_in_primal_graph(self):
+        """Censored ends are kept (censored=True) instead of being snapped onto
+        another node: Faults_LiDAR keeps the 134 components of the dual graph."""
+        net = classify_nodes(load_node_file(FAULTS_FILE), snap_radius=1.0, censored=True)
+        G = build_graph(net)
+        marked = [n for n, d in G.nodes(data=True) if d.get('censored')]
+        assert sorted(marked) == sorted(net.nodes_censored) and len(marked) == 4
+        assert nx.number_connected_components(G) == 134
+
+    def test_node_map_draws_censored(self):
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from fracpaqpy.plotting.node_map import plot_node_map
+        net = classify_nodes(_make_network(self.BAND_TRACES), snap_radius=0.5,
+                             censored=True, boundary_tolerance=4.0)
+        fig, ax = plot_node_map(net)
+        labels = [t.get_text() for t in ax.get_legend().get_texts()]
+        assert "censored (4)" in labels
+        plt.close(fig)
+
 
 # ---------------------------------------------------------------------------
 # Connectivity fractions
@@ -299,16 +351,42 @@ class TestFaultsLiDARReference:
 
     def test_node_counts(self, faults_network):
         assert len(faults_network.nodes_I) == 286
-        assert len(faults_network.nodes_Y) == 95
+        # one Y-node per trace end (default since 2026-11-21): every end is
+        # an I- or a Y-node, so I + Y = 2 x 214 traces
+        assert len(faults_network.nodes_Y) == 142
+        assert len(faults_network.nodes_I) + len(faults_network.nodes_Y) == 2 * 214
         # All 9 crossings found geometrically are overshoots within the snap
         # radius (2026-11-20 rule): none is an X-node.
         assert len(faults_network.nodes_X) == 0
 
     def test_connectivity_fractions(self, faults_network):
         f = connectivity_fractions(faults_network)
+        assert f['CI'] == pytest.approx(0.668, abs=0.001)
+        assert f['CY'] == pytest.approx(0.332, abs=0.001)
+        assert f['CX'] == 0.0
+
+    def test_merged_y_count(self):
+        """The rule before 2026-11-21 (as MATLAB getConnectivity.m)."""
+        net = classify_nodes(load_node_file(FAULTS_FILE), snap_radius=1.0,
+                             y_count="merged")
+        assert (len(net.nodes_I), len(net.nodes_Y), len(net.nodes_X)) == (286, 95, 0)
+        f = connectivity_fractions(net)
         assert f['CI'] == pytest.approx(0.751, abs=0.001)
         assert f['CY'] == pytest.approx(0.249, abs=0.001)
-        assert f['CX'] == 0.0
+
+    def test_per_end_identity_at_every_radius(self):
+        for sr in [0.0, 0.5, 1.0, 5.0, 20.0]:
+            net = classify_nodes(load_node_file(FAULTS_FILE), snap_radius=sr)
+            assert len(net.nodes_I) + len(net.nodes_Y) == 2 * 214
+
+    def test_per_end_y_grows_with_radius(self):
+        ys = [len(classify_nodes(load_node_file(FAULTS_FILE), snap_radius=sr).nodes_Y)
+              for sr in [0.5, 1.0, 2.0, 5.0, 10.0, 20.0]]
+        assert ys == sorted(ys)
+
+    def test_bad_y_count(self):
+        with pytest.raises(ValueError):
+            classify_nodes(load_node_file(FAULTS_FILE), y_count="pairs")
 
     def test_x_nodes_only_lose_overshoots_as_snap_radius_grows(self):
         """The 9 geometric crossings of Faults_LiDAR are all overshoots: one
@@ -333,7 +411,9 @@ class TestFaultsLiDARReference:
 class TestBuildGraph:
     def test_graph_node_count(self, faults_network):
         G = build_graph(faults_network)
-        assert G.number_of_nodes() == 381  # 286 + 95 + 0
+        # 286 I + 113 Y: the 142 Y ends lie at 113 distinct points (tips that
+        # meet exactly share one graph node, keyed by (x, y))
+        assert G.number_of_nodes() == 399
 
     def test_all_nodes_have_type(self, faults_network):
         G = build_graph(faults_network)
@@ -345,7 +425,7 @@ class TestBuildGraph:
         G = build_graph(faults_network)
         types = [d['type'] for _, d in G.nodes(data=True)]
         assert types.count('I') == 286
-        assert types.count('Y') == 95
+        assert types.count('Y') == 113
         assert types.count('X') == 0
 
     def test_graph_stored_on_network(self, faults_network):
@@ -362,6 +442,32 @@ class TestBuildGraph:
         G = build_graph(net)
         assert G.number_of_nodes() == 5  # 4 I + 1 X
         assert G.number_of_edges() == 4  # each trace split into 2 edges by X
+
+    def test_t_junction_connects_traces(self):
+        """A trace ending on another one's interior (Y) splits it into two
+        branches: 3 I + 1 Y nodes, 3 edges, one component (2026-11-21)."""
+        net = _make_network([
+            [[0, 5], [10, 5]],
+            [[5, 0], [5, 4.6]],          # ends 0.4 short of the first trace
+        ])
+        classify_nodes(net, snap_radius=0.5)
+        G = build_graph(net)
+        assert G.number_of_nodes() == 4
+        assert G.number_of_edges() == 3
+        assert nx.number_connected_components(G) == 1
+        y = [n for n, d in G.nodes(data=True) if d['type'] == 'Y']
+        assert len(y) == 1 and G.degree(y[0]) == 3
+
+    @pytest.mark.parametrize("y_count", ["per_end", "merged"])
+    def test_components_match_dual_graph(self, y_count):
+        """Primal and dual graphs connect the same traces (Faults_LiDAR: 134
+        components; before Y-nodes were linked, the primal graph had 185)."""
+        net = classify_nodes(load_node_file(FAULTS_FILE), snap_radius=1.0,
+                             y_count=y_count)
+        G = build_graph(net)
+        D = build_dual_graph(net, snap_radius=1.0)
+        assert nx.number_connected_components(G) == \
+            nx.number_connected_components(D) == 134
 
 
 # ---------------------------------------------------------------------------
@@ -590,3 +696,63 @@ class TestExportGraphMetrics:
         assert 'DUAL GRAPH' in text
         assert 'NULL-MODEL COMPARISON' in text
         assert 'SMALL-WORLD ASSESSMENT' in text
+
+
+# ---------------------------------------------------------------------------
+# Scale invariance (2026-11-21)
+# ---------------------------------------------------------------------------
+
+SCALES = [0.01, 0.03, 0.07, 0.1, 0.3, 0.7, 1.0, 1.1, 3.3, 7.3, 1000.0]
+
+
+def _scaled(traces, scale):
+    return _make_network([np.array(t, dtype=float) * scale for t in traces])
+
+
+class TestScaleInvariance:
+    """Node counts must not change when coordinates and snap radius are
+    scaled together, even for endpoints exactly one snap radius away
+    (pixel-grid data, e.g. Tile1_No_BG.svg)."""
+
+    # 30 endpoints exactly 1 px from a vertical trace at x = 0
+    TRACES = [[[0, 0], [0, 100]]] + [[[1, 3 * k + 1], [7, 3 * k + 2]]
+                                     for k in range(30)]
+
+    @pytest.mark.parametrize("scale", SCALES)
+    def test_endpoint_at_exactly_snap_radius_is_Y(self, scale):
+        net = classify_nodes(_scaled(self.TRACES, scale), snap_radius=1.0 * scale)
+        assert len(net.nodes_Y) == 30
+        assert len(net.nodes_I) == 2 + 30
+
+    @pytest.mark.parametrize("scale", SCALES)
+    def test_Y_nodes_exactly_snap_radius_apart_stay_separate(self, scale):
+        traces = [[[0, 0], [0, 10]], [[1, 4], [5, 4]], [[1, 5], [5, 5]]]
+        net = classify_nodes(_scaled(traces, scale), snap_radius=1.0 * scale,
+                             y_count="merged")
+        # all four tips are within 1 of another trace; (1,4)-(1,5) and
+        # (5,4)-(5,5) are exactly 1 apart, so they stay four separate Y-nodes
+        assert len(net.nodes_Y) == 4
+
+    def test_coincident_endpoints_merge_with_zero_snap(self):
+        # two tips meeting exactly at (5, 5): merged, one Y-node; per end, two
+        traces = [[[0, 0], [5, 5]], [[5, 5], [10, 0]]]
+        net = classify_nodes(_make_network(traces), snap_radius=0.0, y_count="merged")
+        assert len(net.nodes_Y) == 1
+        net = classify_nodes(_make_network(traces), snap_radius=0.0)
+        assert len(net.nodes_Y) == 2
+
+    def test_within_snap_helper(self):
+        from fracpaqpy.analysis.network import _within_snap
+        assert _within_snap(0.01 * 1.0000000000000002, 0.01)
+        assert not _within_snap(0.0100001, 0.01)
+
+    def test_tile1_svg_invariant(self):
+        from fracpaqpy.core.io import load_svg_file
+        path = os.path.join(os.path.dirname(__file__), "..", "input", "Tile1_No_BG.svg")
+        if not os.path.exists(path):
+            pytest.skip("input/Tile1_No_BG.svg not available")
+        counts = []
+        for scale in (1.0, 0.01):
+            net = classify_nodes(load_svg_file(path, scale=scale), snap_radius=scale)
+            counts.append((len(net.nodes_I), len(net.nodes_Y), len(net.nodes_X)))
+        assert counts[0] == counts[1] == (4535, 1991, 3453)

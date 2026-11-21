@@ -133,6 +133,10 @@ class FractureNetwork:
     nodes_I: list = field(default_factory=list)
     nodes_Y: list = field(default_factory=list)
     nodes_X: list = field(default_factory=list)
+    # I-nodes removed by boundary censoring (classify_nodes(censored=True)):
+    # not counted, but still trace ends (drawn on the node map, kept in the
+    # primal graph with censored=True).
+    nodes_censored: list = field(default_factory=list)
     graph: nx.Graph | None = None
     # Coordinate convention of the source data.  False (default) = screen/image
     # coordinates (Y increases downward, as in MATLAB FracPaQ); plots then

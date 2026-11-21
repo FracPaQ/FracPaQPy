@@ -117,6 +117,8 @@ DEFAULTS = {
     "mle_truncated_power_law": True,
     "snap_radius": "1.0",
     "censored": False,
+    "boundary_tolerance": "5.0",
+    "y_count": "per_end",
     "small_world": False,
     "radius": "",
     "n_circles": "",
@@ -253,6 +255,8 @@ class Session:
     network: object = None
     path: str | None = None
     unit: str = ""
+    # map units per pixel the network was loaded with (the "scale" parameter)
+    scale: float = 1.0
     _cache: dict = field(default_factory=dict)
     # step(text, done, total) reports what a running action is doing (total
     # 0 = unknown amount); set by run() for the duration of one action.
@@ -279,6 +283,7 @@ class Session:
         self.network = network
         self.path = path
         self.unit = _choice(params, "unit", UNITS)
+        self.scale = scale
         self._cache = {}
         return self.summary_text()
 
@@ -379,18 +384,35 @@ class Session:
             self._report("Drawing the plot")
         return value
 
+    def snap_radius(self, params):
+        """Snap radius in map units.
+
+        The GUI takes the snap radius in pixels (original file units), so that
+        node counts do not change with the scaling: map units = pixels x scale.
+        """
+        return _float(params, "snap_radius", "Snap radius", minimum=0.0) * self.scale
+
+    def _node_key(self, params):
+        """Everything the I-Y-X classification depends on (cache key)."""
+        censored = _bool(params, "censored")
+        band = (_float(params, "boundary_tolerance", "Boundary band", minimum=0.0)
+                * self.scale if censored else 0.0)
+        return (self.snap_radius(params), censored, band,
+                _choice(params, "y_count", ("per_end", "merged")))
+
     def classified(self, params):
         """Network with I/Y/X nodes classified for the current snap radius/censoring."""
-        snap = _float(params, "snap_radius", "Snap radius", minimum=0.0)
-        censored = _bool(params, "censored")
+        key = self._node_key(params)
+        snap, censored, band, y_count = key
 
         def compute():
             from ..analysis.network import classify_nodes
-            return classify_nodes(self._require(), snap_radius=snap, censored=censored)
-        return self._cached("classified", (snap, censored), compute)
+            return classify_nodes(self._require(), snap_radius=snap, censored=censored,
+                                  y_count=y_count, boundary_tolerance=band)
+        return self._cached("classified", key, compute)
 
     def dual_graph(self, params):
-        snap = _float(params, "snap_radius", "Snap radius", minimum=0.0)
+        snap = self.snap_radius(params)
         net = self.classified(params)
 
         def compute():
@@ -407,8 +429,7 @@ class Session:
                 "Building the primal graph (traces)", done, total))
             net.graph = G
             return G
-        G = self._cached("primal", (_float(params, "snap_radius", "Snap radius"),
-                                    _bool(params, "censored")), compute)
+        G = self._cached("primal", self._node_key(params), compute)
         net.graph = G
         return G
 
@@ -530,8 +551,7 @@ class Session:
         if cmode == "fit":
             # connections per line need the classified I-Y-X nodes
             net = self.classified(params)
-            key += (("nodes", _float(params, "snap_radius", "Snap radius"),
-                     _bool(params, "censored")),)
+            key += (("nodes",) + self._node_key(params),)
         else:
             net = self._require()
 
@@ -767,7 +787,7 @@ class Session:
 
     def save_graph_metrics(self, path, params):
         from ..analysis.network import export_graph_metrics
-        snap = _float(params, "snap_radius", "Snap radius", minimum=0.0)
+        snap = self.snap_radius(params)
         export_graph_metrics(self.classified(params), path, snap_radius=snap)
         return f"Graph metrics saved: {path}"
 

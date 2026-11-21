@@ -183,8 +183,9 @@ Step by step
                       2014): CCDF, PDF and xmin diagnostics.
        Angles         strike histogram, rose diagram (standard or equal-area),
                       strike vs length.
-       Network        I/Y/X node map and ternary plot (snap radius, boundary
-                      censoring); intensity P21 and density P20 from scan
+       Network        I/Y/X node map and ternary plot (snap radius in pixels
+                      of the input file, boundary censoring with a band in
+                      pixels); intensity P21 and density P20 from scan
                       circles (radius and circles per axis, blank = automatic);
                       primal and dual graphs and topology metrics.
        Geomechanics   sigma 1, sigma 2 and the sigma 1 azimuth (degrees from
@@ -415,16 +416,40 @@ snap_radius          1.0        Maximum distance (map units) for snapping trace
                                 classification.  Increasing this value causes
                                 near-miss I-nodes (isolated endpoints) to be
                                 promoted to Y-nodes (abutting junctions), raising
-                                CY and lowering CI.  X-node count is unaffected
-                                because X-nodes are detected geometrically, not
-                                by proximity.  Lower values (e.g. 0.5) suit
+                                CY and lowering CI.  X-nodes are detected
+                                geometrically, but a crossing whose tail ends
+                                within the snap radius of the crossed trace (an
+                                overshoot) counts as a Y-node, not X + Y, so the
+                                X-node count can fall as the radius grows.
+                                In the graphical interface the snap radius is in
+                                pixels (input file units, before scaling) and is
+                                multiplied by the scale, so node counts do not
+                                change with the scaling; in the Python functions
+                                it is in map units.  Lower values (e.g. 0.5) suit
                                 high-precision digitised datasets; higher values
                                 (e.g. 2.0–5.0) are appropriate when trace
                                 endpoints are approximate or snapping tolerance
                                 is coarser.
 
-censored             False      When True, remove I-nodes lying exactly on the
-                                domain boundary (ambiguous due to map truncation).
+censored             False      When True, remove I-nodes on the domain boundary
+                                (ambiguous due to map truncation).  They are drawn
+                                on the node map as grey crosses and left out of
+                                the counts.
+
+boundary_tolerance   0.0        With censored: also remove I-nodes within this
+                                distance of the boundary (map units; the GUI's
+                                "Boundary band" is in pixels, default 5 px).
+                                0 = only nodes exactly on it, which usually
+                                removes just the few ends that define the box.
+
+y_count              per_end    How Y-nodes are counted.  per_end: one Y-node
+                                per trace end within the snap radius of another
+                                trace, so N_I + N_Y = 2 x traces, the identity
+                                behind C_L = 4(N_Y + N_X)/(N_I + N_Y) (Sanderson
+                                & Nixon 2015).  merged: Y ends closer than the
+                                snap radius to each other count once, as in
+                                MATLAB FracPaQ (also merges separate abutments
+                                at larger radii).  GUI: Network > Y-nodes.
 
 sigma1               100.0      Maximum principal stress (for geomechanics).
 sigma2               50.0       Minimum principal stress (for geomechanics).

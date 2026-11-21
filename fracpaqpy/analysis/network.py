@@ -26,7 +26,36 @@ from ..core.data_model import FractureNetwork
 # NODE CLASSIFICATION
 # ---------------------------------------------------------------------------
 
-def classify_nodes(network, snap_radius=1.0, censored=False):
+# ---------------------------------------------------------------------------
+# Scale-safe comparisons (2026-11-21)
+# ---------------------------------------------------------------------------
+# Data digitised on a pixel grid often has endpoints exactly 1, 2, ... pixels
+# from another trace.  Multiplying by a scale (e.g. 0.01) rounds those
+# distances by an ulp either way, so a plain ``d <= snap_radius`` gave
+# different node counts at different scales (Tile1_No_BG.svg: 18 endpoints).
+# Distances equal to the snap radius up to this relative tolerance are treated
+# as equal, whatever the scale.
+_REL_TOL = 1e-9
+
+
+def _within_snap(dist, snap_radius):
+    """``dist <= snap_radius``, robust to rounding after scaling."""
+    return dist <= snap_radius * (1.0 + _REL_TOL)
+
+
+def _coord_tol(points):
+    """Tolerance for 'same point' tests: 1e-9 of the coordinate magnitude."""
+    pts = np.asarray(points, dtype=float)
+    if pts.size == 0:
+        return 0.0
+    return _REL_TOL * max(float(np.max(np.abs(pts))), 1e-300)
+
+
+Y_COUNTS = ("per_end", "merged")
+
+
+def classify_nodes(network, snap_radius=1.0, censored=False, y_count="per_end",
+                   boundary_tolerance=0.0):
     """Classify fracture network nodes as I, Y, or X.
 
     Parameters
@@ -40,7 +69,23 @@ def classify_nodes(network, snap_radius=1.0, censored=False):
         If True, remove I-nodes that lie exactly on the domain boundary
         (xmin, xmax, ymin, ymax).  Boundary endpoints are ambiguous
         because the trace may continue beyond the mapped area.
-        Default False.
+        Default False.  The removed nodes are kept in
+        ``network.nodes_censored``.
+    boundary_tolerance : float
+        With *censored*, I-nodes within this distance (map units) of the
+        domain box are removed (2026-11-21, Roberto).  0 (default) removes
+        only I-nodes exactly on it, as MATLAB getConnectivity.m; then
+        usually only the few ends that define the box go.
+    y_count : {"per_end", "merged"}
+        How Y-nodes are counted (2026-11-21, Roberto).  ``"per_end"``
+        (default): one Y-node per trace end within *snap_radius* of another
+        trace, so every trace end is exactly one I- or Y-node and
+        N_I + N_Y = 2 x number of traces, the identity behind
+        C_L = 4(N_Y + N_X)/(N_I + N_Y) (Sanderson & Nixon 2015).
+        ``"merged"``: Y endpoints closer than *snap_radius* to each other
+        are merged into one Y-node (the rule before 2026-11-21, as in
+        MATLAB FracPaQ getConnectivity.m); at larger radii this also merges
+        separate abutments on the same trace.
 
     Returns
     -------
@@ -48,6 +93,8 @@ def classify_nodes(network, snap_radius=1.0, censored=False):
         Same object, with ``nodes_I``, ``nodes_Y``, ``nodes_X`` populated.
         Each is a list of ``(x, y)`` tuples.
     """
+    if y_count not in Y_COUNTS:
+        raise ValueError(f"y_count must be one of {Y_COUNTS}, not {y_count!r}")
     if not network.traces:
         return network
 
@@ -62,6 +109,7 @@ def classify_nodes(network, snap_radius=1.0, censored=False):
     # Step 2 — Y / I classification of every trace endpoint
     y_nodes, i_nodes = _classify_endpoints(
         network, seg_xy, trace_ids, is_first, is_last, snap_radius,
+        merge=(y_count == "merged"),
     )
 
     # Step 2b — an overshoot within snap_radius is a Y-node, not X + Y
@@ -70,12 +118,21 @@ def classify_nodes(network, snap_radius=1.0, censored=False):
     )
 
     # Step 3 — optionally remove boundary I-nodes (censoring)
+    removed = []
     if censored and network.domain_bounds is not None:
-        i_nodes = _remove_boundary_nodes(i_nodes, network.domain_bounds)
+        if boundary_tolerance < 0:
+            raise ValueError("boundary_tolerance must be >= 0")
+        kept = _remove_boundary_nodes(
+            i_nodes, network.domain_bounds,
+            tol=max(boundary_tolerance * (1.0 + _REL_TOL), _coord_tol(seg_xy)))
+        kept_set = set(kept)
+        removed = [p for p in i_nodes if p not in kept_set]
+        i_nodes = kept
 
     network.nodes_X = x_nodes
     network.nodes_Y = y_nodes
     network.nodes_I = i_nodes
+    network.nodes_censored = removed
 
     return network
 
@@ -113,9 +170,12 @@ def build_graph(network, progress=None):
     ``(x, y)`` tuple.  Each graph node has a ``'type'`` attribute
     (``'I'``, ``'Y'``, or ``'X'``).
 
-    Graph edges connect nodes that belong to the same trace (i.e. the
-    trace's start/end endpoints and any X-nodes the trace passes through,
-    ordered along the trace).
+    Graph edges are branches: they connect consecutive nodes along each
+    trace -- its two ends, the X-nodes it passes through, and the Y-nodes
+    where other traces abut it -- ordered along the trace.  A Y end is
+    placed on the abutted trace at the nearest point of that trace's
+    segments (2026-11-21), so abutting traces are connected and the graph
+    has the same connected components as the dual graph.
 
     Parameters
     ----------
@@ -143,37 +203,68 @@ def build_graph(network, progress=None):
     for pt in network.nodes_X:
         G.add_node(pt, type='X')
         all_nodes.append(pt)
+    # Censored I-nodes are still the ends of their traces: keep them, marked,
+    # so those ends are not snapped onto some other node (before 2026-11-21
+    # they were, e.g. 17-67 map units away on Faults_LiDAR).
+    for pt in getattr(network, 'nodes_censored', []):
+        G.add_node(pt, type='I', censored=True)
+        all_nodes.append(pt)
 
     all_nodes_arr = np.array(all_nodes, dtype=float) if all_nodes else np.empty((0, 2))
     x_nodes = list(network.nodes_X)
     x_arr = np.array(x_nodes, dtype=float) if x_nodes else np.empty((0, 2))
 
-    # For each trace, connect its endpoints (and any X-nodes along it).
-    # Vectorised over nodes and segments (2026-11-20); the arithmetic and the
-    # tie-breaking are those of the original per-node loops, so the graph is
-    # identical (tests/test_build_graph_fast.py keeps those loops to check).
+    # Nodes along each trace, as (distance along the trace, node): its two
+    # ends, the X-nodes on it (vectorised 2026-11-20; the arithmetic and the
+    # tie-breaking are those of the original per-node loops,
+    # tests/test_build_graph_fast.py keeps those loops to check) and, since
+    # 2026-11-21, the Y-nodes of other traces that abut it.
+    seg_xy, seg_tid, _, _ = _build_segment_array(network)
+    traces_by_id = {t.trace_id: t for t in network.traces}
+    seg_first = {}
+    for k, t_id in enumerate(seg_tid):
+        seg_first.setdefault(int(t_id), k)
+    ends = {}                                        # trace -> [start, end]
+    abutting = {t.trace_id: [] for t in network.traces}   # Y ends of others
+    x_along = {}
+
     n_traces = len(network.traces)
     report_every = max(1, n_traces // 200)
     for i_trace, trace in enumerate(network.traces):
         if progress is not None and i_trace % report_every == 0:
             progress(i_trace, n_traces)
-        start_xy = np.array([trace.nodes[0, 0], trace.nodes[0, 1]])
-        end_xy = np.array([trace.nodes[-1, 0], trace.nodes[-1, 1]])
+        ordered = ends[trace.trace_id] = []
+        for end_xy, s_end in ((trace.nodes[0], 0.0),
+                              (trace.nodes[-1], trace.polyline_length)):
+            end_xy = np.array([end_xy[0], end_xy[1]])
+            # Snap the trace end to the nearest registered node
+            node = _snap_to_nearest(end_xy, all_nodes, all_nodes_arr)
+            ordered.append((s_end, node))
+            # A Y end also lies on the trace it abuts (nearest other segment):
+            # put it there too, so the abutted trace is split into branches
+            # and the two traces are connected (2026-11-21, Roberto).
+            if G.nodes[node].get('type') == 'Y':
+                other = seg_tid != trace.trace_id
+                if np.any(other):
+                    dists, pos = _point_to_segments_distance(end_xy, seg_xy[other])
+                    k = int(np.argmin(dists))
+                    k_all = int(np.flatnonzero(other)[k])
+                    o_id = int(seg_tid[k_all])
+                    o = traces_by_id[o_id]
+                    k_seg = k_all - seg_first[o_id]
+                    s_o = (sum(sg.length for sg in o.segments[:k_seg])
+                           + float(pos[k]) * o.segments[k_seg].length)
+                    abutting[o_id].append((s_o, node))
 
-        # Snap trace endpoints to nearest registered node
-        start = _snap_to_nearest(start_xy, all_nodes, all_nodes_arr)
-        end = _snap_to_nearest(end_xy, all_nodes, all_nodes_arr)
+        # X-nodes on this trace (within 1e-6 of one of its segments)
+        x_along[trace.trace_id] = _x_nodes_on_trace(trace, x_nodes, x_arr)
 
-        # Find X-nodes on this trace (within 1e-6 of one of its segments),
-        # each with its distance along the trace from the start
-        x_on_trace = _x_nodes_on_trace(trace, x_nodes, x_arr)
-
-        # Build ordered list of nodes along the trace
-        ordered = [(0.0, start)]
-        ordered.extend(x_on_trace)
-        ordered.append((trace.polyline_length, end))
+    # Branches: consecutive nodes along each trace (ties keep the order
+    # ends, abutting Y-nodes, X-nodes)
+    for trace in network.traces:
+        t_id = trace.trace_id
+        ordered = ends[t_id] + abutting[t_id] + x_along[t_id]
         ordered.sort(key=lambda t: t[0])
-
         for k in range(len(ordered) - 1):
             n1 = ordered[k][1]
             n2 = ordered[k + 1][1]
@@ -523,7 +614,7 @@ def _find_y_trace_pairs(network, seg_xy, trace_ids, snap_radius):
             min_idx = np.argmin(dists)
             min_dist = float(dists[min_idx])
 
-            if min_dist <= snap_radius:
+            if _within_snap(min_dist, snap_radius):
                 other_tid = int(other_tids[min_idx])
                 key = (min(trace.trace_id, other_tid),
                        max(trace.trace_id, other_tid))
@@ -537,7 +628,7 @@ def _find_y_trace_pairs(network, seg_xy, trace_ids, snap_radius):
 # ---------------------------------------------------------------------------
 
 def _remove_boundary_nodes(nodes, domain_bounds, tol=1e-6):
-    """Remove nodes lying on the domain boundary.
+    """Remove nodes within *tol* of the domain boundary (inclusive).
 
     Parameters
     ----------
@@ -555,8 +646,8 @@ def _remove_boundary_nodes(nodes, domain_bounds, tol=1e-6):
     filtered = []
     for x, y in nodes:
         on_boundary = (
-            abs(x - xmin) < tol or abs(x - xmax) < tol or
-            abs(y - ymin) < tol or abs(y - ymax) < tol
+            abs(x - xmin) <= tol or abs(x - xmax) <= tol or
+            abs(y - ymin) <= tol or abs(y - ymax) <= tol
         )
         if not on_boundary:
             filtered.append((x, y))
@@ -739,8 +830,9 @@ def _find_x_nodes(seg_xy, trace_ids, is_first, is_last):
         x_nodes.append((float(int_x[r, c]), float(int_y[r, c])))
         x_pairs.append((int(trace_ids[r]), int(trace_ids[c])))
 
-    # Deduplicate nearby points (same crossing seen from adjacent segments)
-    x_nodes, keep_idx = _deduplicate_points(x_nodes)
+    # Deduplicate nearby points (same crossing seen from adjacent segments);
+    # the tolerance is relative to the coordinates, so it follows the scale.
+    x_nodes, keep_idx = _deduplicate_points(x_nodes, tol=_coord_tol(seg_xy))
     x_pairs = [x_pairs[i] for i in keep_idx]
 
     return x_nodes, x_pairs
@@ -796,13 +888,13 @@ def _remove_overshoot_x_nodes(network, x_nodes, x_pairs, snap_radius):
         o_segs = seg_cache[o]
         for at_start in (True, False):
             end = trace.nodes[0] if at_start else trace.nodes[-1]
-            if dist_to(end, o_segs) > snap_radius:
+            if not _within_snap(dist_to(end, o_segs), snap_radius):
                 continue
             # Crossing of t with o nearest to this end, along t
             s_along, k, idx = (min(crossings) if at_start else max(crossings))
             # Nodes of t strictly between the crossing and the end
             tail = trace.nodes[1:k + 1] if at_start else trace.nodes[k + 1:-1]
-            if all(dist_to(node, o_segs) <= snap_radius for node in tail):
+            if all(_within_snap(dist_to(node, o_segs), snap_radius) for node in tail):
                 drop.add(idx)
 
     keep = [i for i in range(len(x_nodes)) if i not in drop]
@@ -810,7 +902,7 @@ def _remove_overshoot_x_nodes(network, x_nodes, x_pairs, snap_radius):
 
 
 def _classify_endpoints(network, seg_xy, trace_ids, is_first, is_last,
-                        snap_radius):
+                        snap_radius, merge=False):
     """Classify each trace endpoint as Y-node or I-node.
 
     An endpoint becomes a Y-node if it lies within *snap_radius* of any
@@ -821,7 +913,7 @@ def _classify_endpoints(network, seg_xy, trace_ids, is_first, is_last,
     Returns
     -------
     y_nodes : list of (x, y)
-        Deduplicated Y-node locations.
+        One per Y endpoint, or with *merge* the deduplicated locations.
     i_nodes : list of (x, y)
         I-node locations (one per isolated endpoint).
     """
@@ -841,14 +933,22 @@ def _classify_endpoints(network, seg_xy, trace_ids, is_first, is_last,
             dists, _ = _point_to_segments_distance(endpoint, other_segs)
             min_dist = float(np.min(dists))
 
-            if min_dist <= snap_radius:
+            if _within_snap(min_dist, snap_radius):
                 y_endpoints.append((float(endpoint[0]), float(endpoint[1])))
             else:
                 i_endpoints.append((float(endpoint[0]), float(endpoint[1])))
 
-    # Deduplicate Y-nodes: multiple endpoints at the same physical
-    # location should count as one topological Y-node.
-    y_nodes, _ = _deduplicate_points(y_endpoints, tol=snap_radius)
+    if not merge:
+        return y_endpoints, i_endpoints        # one Y-node per trace end
+
+    # Merged count: multiple endpoints at the same physical
+    # location count as one topological Y-node.
+    # Points closer than snap_radius (box test) merge; snap_radius is shrunk
+    # by the relative tolerance so a separation of exactly snap_radius stays
+    # separate at any scale, and coincident endpoints always merge (also for
+    # snap_radius = 0).
+    tol = max(snap_radius * (1.0 - _REL_TOL), _coord_tol(seg_xy))
+    y_nodes, _ = _deduplicate_points(y_endpoints, tol=tol)
 
     return y_nodes, i_endpoints
 

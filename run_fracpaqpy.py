@@ -30,6 +30,7 @@ SNAP_RADIUS = 0.5     # Maximum distance (map units) for snapping trace
                       # CY and lowering CI. 
 
 CENSORED = False      # remove I-nodes on domain boundary
+BOUNDARY_TOLERANCE = 0.0  # with CENSORED: also I-nodes this close (map units)
 
 # --- Geomechanics ---
 SIGMA1 = 100.0        # maximum principal stress
@@ -252,7 +253,8 @@ if RUN_NETWORK:
     from fracpaqpy.plotting.connectivity import plot_ternary
 
     # Classify nodes
-    network = classify_nodes(network, snap_radius=SNAP_RADIUS, censored=CENSORED)
+    network = classify_nodes(network, snap_radius=SNAP_RADIUS, censored=CENSORED,
+                             boundary_tolerance=BOUNDARY_TOLERANCE)
     fracs = connectivity_fractions(network)
     print(f"\nNodes: I={len(network.nodes_I)}, Y={len(network.nodes_Y)}, "
           f"X={len(network.nodes_X)}")
