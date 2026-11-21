@@ -220,6 +220,7 @@ def build_graph(network, progress=None):
     # tests/test_build_graph_fast.py keeps those loops to check) and, since
     # 2026-11-21, the Y-nodes of other traces that abut it.
     seg_xy, seg_tid, _, _ = _build_segment_array(network)
+    on_tol = max(_coord_tol(seg_xy), 1e-300)     # X-node on a segment
     traces_by_id = {t.trace_id: t for t in network.traces}
     seg_first = {}
     for k, t_id in enumerate(seg_tid):
@@ -247,17 +248,28 @@ def build_graph(network, progress=None):
                 other = seg_tid != trace.trace_id
                 if np.any(other):
                     dists, pos = _point_to_segments_distance(end_xy, seg_xy[other])
-                    k = int(np.argmin(dists))
+                    # first segment within on_tol of the nearest (an end
+                    # lying on two traces at once must not pick one by
+                    # rounding after scaling)
+                    k = int(np.argmax(dists <= dists.min() + on_tol))
                     k_all = int(np.flatnonzero(other)[k])
                     o_id = int(seg_tid[k_all])
                     o = traces_by_id[o_id]
                     k_seg = k_all - seg_first[o_id]
                     s_o = (sum(sg.length for sg in o.segments[:k_seg])
                            + float(pos[k]) * o.segments[k_seg].length)
+                    # On an end of o (tips meeting): exactly there, so the tie
+                    # with o's own end node does not depend on rounding
+                    # after scaling (2026-11-21)
+                    L_o = o.polyline_length
+                    if s_o <= _REL_TOL * L_o:
+                        s_o = 0.0
+                    elif s_o >= L_o * (1.0 - _REL_TOL):
+                        s_o = L_o
                     abutting[o_id].append((s_o, node))
 
-        # X-nodes on this trace (within 1e-6 of one of its segments)
-        x_along[trace.trace_id] = _x_nodes_on_trace(trace, x_nodes, x_arr)
+        # X-nodes on this trace (within on_tol of one of its segments)
+        x_along[trace.trace_id] = _x_nodes_on_trace(trace, x_nodes, x_arr, on_tol)
 
     # Branches: consecutive nodes along each trace (ties keep the order
     # ends, abutting Y-nodes, X-nodes)
@@ -663,15 +675,17 @@ def _snap_to_nearest(point, registered_nodes, registered_arr):
     return registered_nodes[int(np.argmin(d))]
 
 
-# Points closer than this to a segment lie on it (X-nodes on a trace).
+# Points closer than this to a segment lie on it (X-nodes on a trace): the
+# default; build_graph() passes 1e-9 of the coordinate magnitude instead, so
+# the test follows the scale (2026-11-21).
 _ON_SEGMENT_TOL = 1e-6
 
 
-def _x_nodes_on_trace(trace, x_nodes, x_arr):
+def _x_nodes_on_trace(trace, x_nodes, x_arr, tol=_ON_SEGMENT_TOL):
     """X-nodes lying on *trace*, as ``[(distance_along_trace, node), ...]`` in
     the order of *x_nodes*.
 
-    A node is on the trace when it lies within ``_ON_SEGMENT_TOL`` of one of
+    A node is on the trace when it lies within *tol* of one of
     its segments (point-to-segment distance as in
     :func:`_point_to_segments_distance`); its distance along the trace is
     measured on the first such segment.  One (nodes x segments) distance
@@ -680,7 +694,7 @@ def _x_nodes_on_trace(trace, x_nodes, x_arr):
     """
     if len(x_nodes) == 0 or not trace.segments:
         return []
-    pad = 10 * _ON_SEGMENT_TOL
+    pad = 10 * tol
     xmin, ymin = trace.nodes.min(axis=0) - pad
     xmax, ymax = trace.nodes.max(axis=0) + pad
     near = np.flatnonzero((x_arr[:, 0] >= xmin) & (x_arr[:, 0] <= xmax)
@@ -703,7 +717,7 @@ def _x_nodes_on_trace(trace, x_nodes, x_arr):
     pos[:, invalid] = 0.0
     dists = np.hypot(pos * vx - dx, pos * vy - dy)
 
-    on = dists < _ON_SEGMENT_TOL
+    on = dists < tol
     hit = np.flatnonzero(on.any(axis=1))
     if hit.size == 0:
         return []

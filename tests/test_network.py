@@ -746,6 +746,25 @@ class TestScaleInvariance:
         assert _within_snap(0.01 * 1.0000000000000002, 0.01)
         assert not _within_snap(0.0100001, 0.01)
 
+    @pytest.mark.parametrize("name, scales", [
+        ("Faults_LiDAR.txt", (1.0, 0.01, 1000.0)),
+        ("Pirro2.txt", (1.0, 7.3)),      # an end lying on two traces at once
+    ])
+    def test_primal_graph_invariant(self, name, scales):
+        """Same primal graph (nodes, edges, components, degrees) at every
+        scale (2026-11-21: ties at trace ends and between two traces)."""
+        path = os.path.join(os.path.dirname(__file__), "..", "input", name)
+        if not os.path.exists(path):
+            pytest.skip(f"input/{name} not available")
+        sigs = []
+        for scale in scales:
+            G = build_graph(classify_nodes(load_node_file(path, scale=scale),
+                                           snap_radius=scale))
+            sigs.append((G.number_of_nodes(), G.number_of_edges(),
+                         nx.number_connected_components(G),
+                         sorted(d for _, d in G.degree())))
+        assert all(sg == sigs[0] for sg in sigs)
+
     def test_tile1_svg_invariant(self):
         from fracpaqpy.core.io import load_svg_file
         path = os.path.join(os.path.dirname(__file__), "..", "input", "Tile1_No_BG.svg")

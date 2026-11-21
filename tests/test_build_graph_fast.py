@@ -68,23 +68,36 @@ def _build_graph_reference(network):
             G.add_node(pt, type=kind)
             all_nodes.append(pt)
     extra = {t.trace_id: [] for t in network.traces}     # abutting Y-nodes
+    traces = {t.trace_id: t for t in network.traces}
+    coords = np.vstack([t.nodes for t in network.traces])
+    tol = 1e-9 * float(np.max(np.abs(coords)))               # as _coord_tol
     for trace in network.traces:
         for xy in (trace.nodes[0], trace.nodes[-1]):
             node = _snap_to_nearest(np.array(xy), all_nodes)
             if G.nodes[node]["type"] != "Y":
                 continue
-            best = (np.inf, None, None)
+            # every segment of the other traces, in order: (d, trace, s)
+            cands = []
             for other in network.traces:
                 if other.trace_id == trace.trace_id:
                     continue
                 cum = 0.0
                 for seg in other.segments:
                     d, pos = _point_to_segment_distance_single(np.array(xy), seg.nodes)
-                    if d < best[0]:
-                        best = (d, other.trace_id, cum + pos * seg.length)
+                    cands.append((d, other.trace_id, cum + pos * seg.length))
                     cum += seg.length
-            if best[1] is not None:
-                extra[best[1]].append((best[2], node))
+            if not cands:
+                continue
+            # first segment within the tolerance of the nearest, and a
+            # position within 1e-9 of an end set to that end (2026-11-21)
+            dmin = min(c[0] for c in cands)
+            d, o_id, s_o = next(c for c in cands if c[0] <= dmin + tol)
+            L_o = traces[o_id].polyline_length
+            if s_o <= 1e-9 * L_o:
+                s_o = 0.0
+            elif s_o >= L_o * (1 - 1e-9):
+                s_o = L_o
+            extra[o_id].append((s_o, node))
     for trace in network.traces:
         start = _snap_to_nearest(np.array(trace.nodes[0]), all_nodes)
         end = _snap_to_nearest(np.array(trace.nodes[-1]), all_nodes)
