@@ -188,6 +188,24 @@ def _parse_line(elem: ET.Element) -> list[float]:
 # Public API
 # ---------------------------------------------------------------------------
 
+def _drop_repeated_points(arr: np.ndarray) -> np.ndarray:
+    """Remove consecutive points that coincide (2026-11-21, Roberto).
+
+    Drawing tools write repeated points (e.g. ``v 0 0``, or the same
+    coordinate twice); each one gave a zero-length segment with strike 0
+    (Altamura_final.svg: 59).  Points closer than 1e-9 of the coordinate
+    magnitude to the previous kept point are dropped.
+    """
+    if len(arr) < 2:
+        return arr
+    tol = 1e-9 * max(float(np.max(np.abs(arr))), 1.0)
+    keep = [0]
+    for i in range(1, len(arr)):
+        if np.max(np.abs(arr[i] - arr[keep[-1]])) > tol:
+            keep.append(i)
+    return arr[keep]
+
+
 def convert_svg(
     svg_path: str | Path,
     by_colour: bool = False,
@@ -223,7 +241,9 @@ def convert_svg(
         if not coords or len(coords) < 4:
             continue
 
-        arr = np.array(coords).reshape(-1, 2)
+        arr = _drop_repeated_points(np.array(coords).reshape(-1, 2))
+        if len(arr) < 2:
+            continue                      # a single point is not a trace
         colour = _extract_stroke_colour(elem)
         colour_map.setdefault(colour, []).append(arr)
 

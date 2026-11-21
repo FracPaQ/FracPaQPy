@@ -284,3 +284,38 @@ class TestConvertSvgToTxt:
         svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>')
         with pytest.raises(ValueError, match="No trace elements"):
             convert_svg_to_txt(svg)
+
+
+class TestRepeatedPoints:
+    """Repeated consecutive points are dropped (2026-11-21): they gave
+    zero-length segments with strike 0 (Altamura_final.svg: 59)."""
+
+    def _svg(self, tmp_path, d):
+        p = tmp_path / "rep.svg"
+        p.write_text('<svg xmlns="http://www.w3.org/2000/svg">'
+                     f'<path d="{d}" stroke="#000000"/></svg>')
+        return p
+
+    def test_v_zero_dropped(self, tmp_path):
+        traces = convert_svg(self._svg(tmp_path, "M 0,0 10,20 v 0 0"))
+        assert len(traces) == 1
+        np.testing.assert_allclose(traces[0], [[0, 0], [10, 20]])
+
+    def test_repeated_absolute_point_dropped(self, tmp_path):
+        traces = convert_svg(self._svg(tmp_path, "M 0,0 L 5,5 5,5 10,0"))
+        np.testing.assert_allclose(traces[0], [[0, 0], [5, 5], [10, 0]])
+
+    def test_return_to_earlier_point_kept(self, tmp_path):
+        # only consecutive repeats go; a trace may come back to a point
+        traces = convert_svg(self._svg(tmp_path, "M 0,0 L 5,5 0,0"))
+        assert len(traces[0]) == 3
+
+    def test_path_of_one_repeated_point_dropped(self, tmp_path):
+        assert convert_svg(self._svg(tmp_path, "M 3,4 l 0,0 0,0")) == []
+
+    def test_no_zero_length_segments_in_loaded_network(self, tmp_path):
+        from fracpaqpy.core.io import load_svg_file
+        net = load_svg_file(self._svg(tmp_path, "m 1275,493.75 v 100 0 6.25"))
+        assert net.n_traces == 1
+        assert all(s.length > 0 for t in net.traces for s in t.segments)
+        assert len(net.traces[0].segments) == 2
