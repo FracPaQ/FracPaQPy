@@ -422,3 +422,13 @@ def test_flow_slip_and_matrix(loaded):
     p["slip_D"] = "3.5"
     with pytest.raises(controller.ParamError, match="between 2 and 3"):
         loaded.session.run("perm_polar", p)
+
+
+def test_about_box_reports_gpl3(loaded, monkeypatch):
+    """The About box must state the licence of LICENSE.txt (GPL-3.0)."""
+    from fracpaqpy.gui import qt_app
+    shown = []
+    monkeypatch.setattr(qt_app.QMessageBox, "about",
+                        staticmethod(lambda parent, title, text: shown.append(text)))
+    loaded.about()
+    assert shown and "GPL-3.0" in shown[0] and "MIT" not in shown[0]

@@ -1382,7 +1382,8 @@ class FracPaQWindow(QMainWindow):
             f"<h3>{APP_NAME} {VERSION}</h3>"
             "<p>Fracture Pattern Quantification in Python: a reimplementation of the "
             "MATLAB toolbox FracPaQ 2.8 (Healy &amp; Rizzo 2021).</p>"
-            "<p>Roberto Emanuele Rizzo, David Healy. MIT licence.</p>")
+            "<p>Roberto Emanuele Rizzo, David Healy. GNU General Public License v3 "
+            "(GPL-3.0).</p>")
 
     def closeEvent(self, event):
         if self.busy:
