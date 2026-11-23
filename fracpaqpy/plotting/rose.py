@@ -22,7 +22,7 @@ import matplotlib.pyplot as plt
 
 
 def plot_rose(angles, ax=None, n_bins=36, bidirectional=True,
-              equal_area=False, color='C0', title=None):
+              equal_area=False, color=None, title=None, strike_bin_width=10.0):
     """Plot a rose diagram of fracture strike angles.
 
     Parameters
@@ -39,9 +39,14 @@ def plot_rose(angles, ax=None, n_bins=36, bidirectional=True,
     equal_area : bool
         If True, bar height = sqrt(count) so petal *area* is
         proportional to frequency (FracPaQ roseEqualArea.m convention).
-    color : str
-        Colour for rose petals.
+    color : colour or list of colours, optional
+        Colour of the petals.  None (default, 2026-11-23): each petal is
+        coloured by its strike class, as the strike map and histogram
+        (cyclic romaO, ``plotting.strike_colours``).
     title : str, optional
+    strike_bin_width : float
+        Class width in degrees for the default colours (10, the classes of
+        the strike map; 0 = continuous).
 
     Returns
     -------
@@ -82,6 +87,9 @@ def plot_rose(angles, ax=None, n_bins=36, bidirectional=True,
     # bypasses the transform and produces a mirrored diagram.
     edges_rad = np.radians(edges)
     widths = np.diff(edges_rad)
+    if color is None:
+        from .strike_colours import strike_colours
+        color = strike_colours((edges[:-1] + edges[1:]) / 2.0, strike_bin_width)
 
     ax.bar(edges_rad[:-1], heights, width=widths, bottom=0,
            align='edge', color=color, edgecolor='k', linewidth=0.5)

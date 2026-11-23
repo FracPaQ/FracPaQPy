@@ -266,6 +266,8 @@ class FracPaQApp:
         self._row(box, 0, "Length bins", "hist_bins", 6)
         self._row(box, 1, "Strike bins", "angle_bins", 6)
         self._row(box, 2, "Rose bins", "rose_bins", 6)
+        self._row(box, 9, "Strike colour classes", "strike_classes", 6,
+                  "degrees, divides 180; 0 = continuous")
         self._check(box, 3, "Equal-area rose", "rose_equal_area")
         ttk.Label(box, text="Log-log uses").grid(row=4, column=0, sticky="w")
         radios = ttk.Frame(box)

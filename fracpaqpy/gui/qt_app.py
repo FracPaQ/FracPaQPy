@@ -683,6 +683,12 @@ class FracPaQWindow(QMainWindow):
                                         "their own length, or their strike.")
         self._plots(f, gid, ["trace_map", "trace_length_map", "segment_length_map",
                              "segment_angle_map"])
+        classes = self._dspin("strike_classes", 0.0, 180.0, 0, 5.0, suffix="\u00b0")
+        classes.setToolTip("Strike colours (cyclic romaO, 0\u00b0 = 180\u00b0) in classes of "
+                           "this width, edges at 0\u00b0, used by the strike map, the rose "
+                           "diagram and the strike histogram. Must divide 180; 0 = "
+                           "continuous colours.")
+        f.addRow("Strike colour classes", classes)
 
     def _page_geomech(self, pl, gid):
         f = self._box(pl, "Stress state", "Compressive stresses positive; tensile stresses "

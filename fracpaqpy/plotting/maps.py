@@ -345,8 +345,13 @@ def _segment_attribute_map(
     vmin: float | None = None,
     vmax: float | None = None,
     log: bool = False,
+    norm=None,
+    ticks=None,
 ) -> plt.Axes:
     """Shared helper for segment-level attribute maps (length, angle, etc.).
+
+    *norm* (with *ticks* for the colour bar) overrides vmin/vmax/log, e.g.
+    the BoundaryNorm of the binned strike classes.
 
     With ``log=True`` the colours follow a logarithmic scale from *vmin*
     (default: the 1st percentile of the positive values, so a few tiny
@@ -377,7 +382,10 @@ def _segment_attribute_map(
             vmin = float(values.min())
         if vmax is None:
             vmax = float(values.max())
-    norm = LogNorm(vmin, vmax) if log else Normalize(vmin, vmax)
+    if norm is None:
+        norm = LogNorm(vmin, vmax) if log else Normalize(vmin, vmax)
+    else:
+        log = False
 
     lc = mc.LineCollection(
         segments,
@@ -405,9 +413,13 @@ def _segment_attribute_map(
     ax.set_title(title)
 
     extend = "min" if log and values.min() < vmin else "neither"
+    if ticks is not None:
+        extend = "neither"
     cb = ax.figure.colorbar(lc, ax=ax, orientation="horizontal",
                             pad=0.08, shrink=0.8, extend=extend)
     cb.set_label(label)
+    if ticks is not None:
+        cb.set_ticks(ticks)
     if log:
         # Plain numbers (0.1, 0.2, 0.5, 1, 2, 5, ...) rather than 10^-1
         cb.ax.xaxis.set_major_locator(LogLocator(subs=(1.0, 2.0, 5.0)))
@@ -508,19 +520,30 @@ def plot_segment_length_map(
 def plot_segment_angle_map(
     network: FractureNetwork,
     ax: plt.Axes | None = None,
-    cmap: str = "cividis_r",
+    cmap: str | Colormap | None = None,
     lw: float = 1.2,
+    bin_width: float = 10.0,
 ) -> plt.Axes:
     """Plot segments colour-coded by strike angle.
+
+    Strike is axial (0 = 180 degrees), so the colour scale is cyclic: Crameri's
+    romaO, in classes of *bin_width* degrees with edges at 0, 10, 20, ...
+    (2026-11-23, Roberto, after Dave's feedback; it was cividis_r, which gave
+    0 and 179 degrees opposite colours).  The rose diagram and the strike
+    histogram use the same classes (``plotting.strike_colours``).
 
     Parameters
     ----------
     network : FractureNetwork
     ax : matplotlib Axes, optional
-    cmap : str
-        Colourmap (default ``"cividis_r"``, matching legacy script).
+    cmap : str or Colormap, optional
+        Cyclic base colour map (default romaO).
     lw : float
+    bin_width : float
+        Class width in degrees, a divisor of 180 (default 10); 0 gives a
+        continuous scale.
     """
+    from .strike_colours import strike_cmap_norm
     seg_angles = np.array([
         seg.angle for trace in network.traces for seg in trace.segments
     ])
@@ -528,10 +551,11 @@ def plot_segment_angle_map(
     n_segs = len(seg_angles)
     title = f"Segment angle map, n={n_segs}"
 
+    cmap, norm, ticks = strike_cmap_norm(bin_width, cmap)
+    label = "Segment strike [\u00b0]" + (f", {bin_width:g}\u00b0 classes" if bin_width else "")
     return _segment_attribute_map(
         network, seg_angles, ax, cmap,
-        label="Segment strike [\u00b0]", title=title, lw=lw,
-        vmin=0, vmax=180,
+        label=label, title=title, lw=lw, norm=norm, ticks=ticks,
     )
 
 

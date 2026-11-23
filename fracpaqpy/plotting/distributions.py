@@ -35,7 +35,12 @@ def plot_length_histogram(lengths, ax=None, n_bins=20, xlabel='Length',
     n_bins : int
     xlabel : str
     title : str, optional
-    color : str
+    color : colour, optional
+        None (default, 2026-11-23): each bar is coloured by its strike class,
+        as the strike map and rose diagram (cyclic romaO,
+        ``plotting.strike_colours``).
+    strike_bin_width : float
+        Class width in degrees for the default colours (0 = continuous).
 
     Returns
     -------
@@ -75,7 +80,7 @@ def plot_length_histogram(lengths, ax=None, n_bins=20, xlabel='Length',
 
 def plot_angle_histogram(angles, ax=None, n_bins=18,
                          xlabel='Strike angle, degrees',
-                         title=None, color='C0'):
+                         title=None, color=None, strike_bin_width=10.0):
     """Plot a histogram of segment angles [0, 180).
 
     Follows fpqSegmentAngleHist.py.
@@ -103,7 +108,13 @@ def plot_angle_histogram(angles, ax=None, n_bins=18,
         fig = ax.get_figure()
 
     counts, bins, patches = ax.hist(angles, n_bins, range=(0, 180),
-                                    edgecolor='k', color=color)
+                                    edgecolor='k',
+                                    color='C0' if color is None else color)
+    if color is None:
+        from .strike_colours import strike_colours
+        for patch, rgba in zip(patches, strike_colours((bins[:-1] + bins[1:]) / 2.0,
+                                                       strike_bin_width)):
+            patch.set_facecolor(rgba)
     ax.set_ylim(0, max(counts) * 1.05)
     ax.set_xlim(0, 180)
     ax.set_xlabel(xlabel)

@@ -108,6 +108,7 @@ DEFAULTS = {
     "hist_bins": "20",
     "angle_bins": "18",
     "rose_bins": "36",
+    "strike_classes": "10",
     "rose_equal_area": False,
     "loglog_data": "trace",
     "mle_data": "trace",
@@ -632,8 +633,21 @@ class Session:
     def _segment_length_map(self, params):
         return Output(self._map("plot_segment_length_map", params))
 
+    @staticmethod
+    def strike_classes(params):
+        """Width (degrees) of the strike colour classes: a divisor of 180, or 0
+        for continuous colours (map, rose and histogram; 2026-11-23)."""
+        w = _float(params, "strike_classes", "Strike colour classes", minimum=0.0)
+        if w > 180 or (w > 0 and abs(180.0 / w - round(180.0 / w)) > 1e-9):
+            raise ParamError("Strike colour classes: must divide 180 (e.g. 5, 10, 15, "
+                             "30), or 0 for continuous colours.")
+        return w
+
     def _segment_angle_map(self, params):
-        return Output(self._map("plot_segment_angle_map", params))
+        from ..plotting.maps import plot_segment_angle_map
+        fig, ax = self._fig(7, 7.5)
+        plot_segment_angle_map(self._require(), ax=ax, bin_width=self.strike_classes(params))
+        return Output(fig)
 
     # ---------------------------------------------------------- distributions
     def _trace_length_hist(self, params):
@@ -659,7 +673,8 @@ class Session:
         sa = self.segment_angles()
         fig, ax = self._fig(7, 5)
         plot_angle_histogram(sa, ax=ax, n_bins=_int(params, "angle_bins", "Strike bins"),
-                             title=f"Segment strikes, n={len(sa)}")
+                             title=f"Segment strikes, n={len(sa)}",
+                             strike_bin_width=self.strike_classes(params))
         return Output(fig)
 
     def _loglog(self, params):
@@ -685,7 +700,8 @@ class Session:
         plot_rose(self.segment_angles(), ax=ax, n_bins=_int(params, "rose_bins", "Rose bins",
                                                             minimum=2),
                   equal_area=equal_area,
-                  title="Rose diagram" + (" (equal-area)" if equal_area else ""))
+                  title="Rose diagram" + (" (equal-area)" if equal_area else ""),
+                  strike_bin_width=self.strike_classes(params))
         return Output(fig)
 
     # ------------------------------------------------------------ statistics
