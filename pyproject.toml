@@ -50,7 +50,7 @@ where = ["."]
 include = ["fracpaqpy*"]
 
 [tool.setuptools.package-data]
-"fracpaqpy.gui" = ["resources/*.jpg", "resources/*.png"]
+"fracpaqpy.gui" = ["resources/*.jpg", "resources/*.png", "resources/*.svg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

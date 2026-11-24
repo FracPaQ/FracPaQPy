@@ -38,10 +38,11 @@ import time
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import (QObject, QRegularExpression, QRunnable, QSize, Qt, QThreadPool,
-                            QTimer, Signal)
+from PySide6.QtCore import (QObject, QRectF, QRegularExpression, QRunnable, QSize, Qt,
+                            QThreadPool, QTimer, Signal)
 from PySide6.QtGui import (QAction, QDoubleValidator, QFont, QFontMetrics, QGuiApplication,
-                           QIcon, QKeySequence, QPixmap, QRegularExpressionValidator)
+                           QIcon, QKeySequence, QPainter, QPixmap, QRegularExpressionValidator)
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
                                QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout,
                                QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -91,11 +92,20 @@ def resource(name):
     return str(RESOURCES / name)
 
 
+# FracPaQPy logo (2026-11-24, chosen by Roberto): the FracPaQ panel with the
+# original cracked letters, traced to vector, and a vermilion "Py" block
+# (Montserrat Black, SIL OFL 1.1).  The old FracPaQ bitmaps are kept as
+# fallbacks only.
+WORDMARK = "fracpaqpy_wordmark.svg"
+ICON = "fracpaqpy_icon.svg"
+_FALLBACK = {WORDMARK: "fracpaq_wordmark.jpg", ICON: "fracpaq_icon.jpg"}
+
+
 def app_icon():
     """Window/Dock icon in several sizes, from the padded 1024 px PNG
-    (made by tools/make_gui_icon.py from the small original logo)."""
+    (made by tools/make_gui_icon.py from fracpaqpy_icon.svg)."""
     icon = QIcon()
-    src = QPixmap(resource("fracpaq_icon_1024.png"))
+    src = QPixmap(resource("fracpaqpy_icon_1024.png"))
     if src.isNull():
         src = QPixmap(resource("fracpaq_icon.jpg"))
     for size in (16, 32, 64, 128, 256, 512, 1024):
@@ -103,12 +113,36 @@ def app_icon():
     return icon
 
 
+def _svg_pixmap(path, height):
+    """An SVG drawn at `height` device pixels (not scaled from a bitmap)."""
+    renderer = QSvgRenderer(path)
+    if not renderer.isValid():
+        return QPixmap()
+    box = renderer.viewBoxF()
+    width = max(1, round(height * box.width() / box.height()))
+    pix = QPixmap(width, height)
+    pix.fill(Qt.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.Antialiasing)
+    renderer.render(painter, QRectF(0, 0, width, height))
+    painter.end()
+    return pix
+
+
 def _scaled_pixmap(name, height, widget):
-    """A logo scaled smoothly to `height` logical pixels, sharp on Retina screens."""
+    """A logo scaled smoothly to `height` logical pixels, sharp on Retina screens.
+    SVGs are rendered at that size; if one cannot be read, its bitmap fallback
+    is used."""
+    ratio = widget.devicePixelRatioF() if widget is not None else 1.0
+    if name.endswith(".svg"):
+        pix = _svg_pixmap(resource(name), int(round(height * ratio)))
+        if not pix.isNull():
+            pix.setDevicePixelRatio(ratio)
+            return pix
+        name = _FALLBACK.get(name, name)
     pix = QPixmap(resource(name))
     if pix.isNull():
         return pix
-    ratio = widget.devicePixelRatioF() if widget is not None else 1.0
     pix = pix.scaledToHeight(int(round(height * ratio)), Qt.SmoothTransformation)
     pix.setDevicePixelRatio(ratio)
     return pix
@@ -431,7 +465,7 @@ class FracPaQWindow(QMainWindow):
         ver.setStyleSheet("color: gray;")
         lay.addWidget(ver)
         mark = QLabel()
-        mark.setPixmap(_scaled_pixmap("fracpaq_wordmark.jpg", 46, self))
+        mark.setPixmap(_scaled_pixmap(WORDMARK, 46, self))
         mark.setAlignment(Qt.AlignCenter)
         lay.addWidget(mark)
         return w
@@ -448,7 +482,7 @@ class FracPaQWindow(QMainWindow):
         header.addWidget(title, 1)
         header.addSpacing(14)
         self.header_icon = QLabel()
-        self.header_icon.setPixmap(_scaled_pixmap("fracpaq_icon.jpg", 48, self))
+        self.header_icon.setPixmap(_scaled_pixmap(ICON, 48, self))
         header.addWidget(self.header_icon)
         header.addSpacing(8)
         lay.addLayout(header)
@@ -515,7 +549,7 @@ class FracPaQWindow(QMainWindow):
         lay = QVBoxLayout(w)
         lay.addStretch(2)
         logo = QLabel()
-        logo.setPixmap(_scaled_pixmap("fracpaq_wordmark.jpg", 84, self))
+        logo.setPixmap(_scaled_pixmap(WORDMARK, 84, self))
         logo.setAlignment(Qt.AlignCenter)
         lay.addWidget(logo)
         hint = QLabel("Choose a node file (.txt) or an SVG file with Browse... to begin.\n"
