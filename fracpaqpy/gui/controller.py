@@ -119,7 +119,6 @@ DEFAULTS = {
     "snap_radius": "1.0",
     "censored": False,
     "boundary_tolerance": "5.0",
-    "y_count": "per_end",
     "small_world": False,
     "radius": "",
     "n_circles": "",
@@ -403,18 +402,20 @@ class Session:
         censored = _bool(params, "censored")
         band = (_float(params, "boundary_tolerance", "Boundary band", minimum=0.0)
                 * self.scale if censored else 0.0)
-        return (self.snap_radius(params), censored, band,
-                _choice(params, "y_count", ("per_end", "merged")))
+        return (self.snap_radius(params), censored, band)
 
     def classified(self, params):
         """Network with I/Y/X nodes classified for the current snap radius/censoring."""
         key = self._node_key(params)
-        snap, censored, band, y_count = key
+        snap, censored, band = key
 
         def compute():
+            # Y-nodes counted once per trace end (the classify_nodes default);
+            # the MATLAB-style merged count is in the Python API only
+            # (2026-11-24, Roberto)
             from ..analysis.network import classify_nodes
             return classify_nodes(self._require(), snap_radius=snap, censored=censored,
-                                  y_count=y_count, boundary_tolerance=band)
+                                  boundary_tolerance=band)
         return self._cached("classified", key, compute)
 
     def dual_graph(self, params):

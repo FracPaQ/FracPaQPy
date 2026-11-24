@@ -500,3 +500,12 @@ def test_about_box_reports_gpl3(loaded, monkeypatch):
                         staticmethod(lambda parent, title, text: shown.append(text)))
     loaded.about()
     assert shown and "GPL-3.0" in shown[0] and "MIT" not in shown[0]
+
+
+def test_no_y_count_option(loaded):
+    """Y-nodes are always counted once per trace end in the GUI; the merged
+    (MATLAB) count is in the Python API only (2026-11-24, Roberto)."""
+    assert "y_count" not in loaded.widgets
+    assert "y_count" not in controller.DEFAULTS
+    net = loaded.session.classified(loaded.params())
+    assert len(net.nodes_I) + len(net.nodes_Y) == 2 * net.n_traces

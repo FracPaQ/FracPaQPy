@@ -303,17 +303,10 @@ class FracPaQApp:
         self._check(box, 1, "Censor I-nodes on the map boundary", "censored")
         self._row(box, 4, "Boundary band", "boundary_tolerance", 8, "px (file units)")
         self._check(box, 2, "Small-world comparison in metrics (slow)", "small_world")
-        ttk.Label(box, text="Y-nodes").grid(row=3, column=0, sticky="w")
-        radios = ttk.Frame(box)
-        radios.grid(row=3, column=1, columnspan=2, sticky="w")
-        ttk.Radiobutton(radios, text="one per trace end", variable=self.vars["y_count"],
-                        value="per_end").pack(side=tk.LEFT)
-        ttk.Radiobutton(radios, text="merged (MATLAB)", variable=self.vars["y_count"],
-                        value="merged").pack(side=tk.LEFT)
         buttons = self._plot_buttons(f, "net", 1)
         self._extra_button(buttons, 10, "Save graph metrics file...", self.save_metrics)
-        self._note(f, 2, "Snap radius: trace ends closer than this to another trace count "
-                         "as Y-nodes; in pixels of the input file, before scaling. The "
+        self._note(f, 2, "Snap radius: each trace end closer than this to another trace "
+                         "is one Y-node; in pixels of the input file, before scaling. The "
                          "metrics file includes 100 random rewirings and "
                          "can take minutes for large maps.")
 

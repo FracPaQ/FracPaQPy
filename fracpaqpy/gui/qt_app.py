@@ -837,8 +837,8 @@ class FracPaQWindow(QMainWindow):
 
     def _page_network(self, pl, gid):
         f = self._box(pl, "Nodes and connectivity",
-                      "Trace ends closer than the snap radius to another trace count as "
-                      "Y-nodes. The snap radius is in pixels (the units of the input "
+                      "Each trace end within the snap radius of another trace is one "
+                      "Y-node. The snap radius is in pixels (the units of the input "
                       "file, before scaling), so node counts do not change with the "
                       "scaling.")
         f.addRow("Snap radius", self._dspin("snap_radius", 0.0, 1e9, 3, 0.5,
@@ -852,15 +852,6 @@ class FracPaQWindow(QMainWindow):
         f.addRow("Boundary band", band)
         band.setEnabled(bool(DEFAULTS["censored"]))
         self.widgets["censored"].toggled.connect(band.setEnabled)
-        f.addRow("Y-nodes", self._radios("y_count", [("per_end", "one per trace end"),
-                                                     ("merged", "merged (MATLAB)")]))
-        self.widgets["y_count"]["per_end"].setToolTip(
-            "Every trace end within the snap radius of another trace is one Y-node, "
-            "so N_I + N_Y = 2 x traces, as C_L = 4(N_Y + N_X)/(N_I + N_Y) assumes "
-            "(Sanderson & Nixon 2015)")
-        self.widgets["y_count"]["merged"].setToolTip(
-            "Y endpoints closer than the snap radius to each other count as one Y-node, "
-            "as MATLAB FracPaQ does; at larger radii this also merges separate abutments")
         self._plots(f, gid, ["node_map", "ternary"])
         f = self._box(pl, "Intensity P21 and density P20",
                       "Scan circles (Mauldon et al. 2001), to compare connectivity with "

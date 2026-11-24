@@ -449,7 +449,8 @@ y_count              per_end    How Y-nodes are counted.  per_end: one Y-node
                                 & Nixon 2015).  merged: Y ends closer than the
                                 snap radius to each other count once, as in
                                 MATLAB FracPaQ (also merges separate abutments
-                                at larger radii).  GUI: Network > Y-nodes.
+                                at larger radii).  Python API only: the GUI
+                                always counts one Y-node per trace end.
 
 sigma1               100.0      Maximum principal stress (for geomechanics).
 sigma2               50.0       Minimum principal stress (for geomechanics).
