@@ -17,7 +17,7 @@ keywords = ["fractures", "geology", "rock mechanics", "structural geology", "fra
 classifiers = [
     "Programming Language :: Python :: 3",
     "Intended Audience :: Science/Research",
-    "Topic :: Scientific/Engineering :: Geosciences",
+    "Topic :: Scientific/Engineering",
     "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
 ]
 dependencies = [
