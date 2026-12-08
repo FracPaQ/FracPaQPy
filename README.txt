@@ -68,9 +68,30 @@ Standard library modules used (no installation needed):
 INSTALLATION
 ================================================================================
 
-There are two ways to install FracPaQPy: with uv (recommended) or with pip
-into an existing Python or conda environment.  Both use the same
-pyproject.toml.
+From PyPI (to use FracPaQPy)
+----------------------------
+
+FracPaQPy is on PyPI (https://pypi.org/project/fracpaqpy/).  Install it with
+the graphical interface into your active Python or conda environment:
+
+  python -m pip install "fracpaqpy[gui]"
+
+and start the window with "fracpaqpy-gui".  Without "[gui]" you get the
+package only, plus the simpler tkinter window.  With uv, the window can be
+started without installing anything first:
+
+  uvx --from "fracpaqpy[gui]" fracpaqpy-gui
+
+The notebook, the stand-alone script, the example inputs and the tests are
+not part of the PyPI package; for them, download the source code from
+https://github.com/FracPaQ/FracPaQPy and install it as below.
+
+From the source code
+--------------------
+
+There are two ways to install FracPaQPy from the source code: with uv
+(recommended) or with pip into an existing Python or conda environment.
+Both use the same pyproject.toml.
 
 With uv (recommended, all platforms)
 ------------------------------------
