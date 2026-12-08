@@ -22,8 +22,9 @@ def test_cyclic_ends_match():
     np.testing.assert_allclose(strike_colours([0.0]), strike_colours([180.0]))
     np.testing.assert_allclose(strike_colours([0.0], 0), strike_colours([180.0], 0))
     # the two end classes are neighbours on romaO: close colours
+    # (romaO in cmcrameri 2.0 is more saturated: 0.119 apart, 1.x below 0.1)
     a, b = strike_colours([179.9, 0.1])
-    assert np.abs(a - b).max() < 0.1
+    assert np.abs(a - b).max() < 0.15
 
 
 def test_classes_of_10_degrees():
