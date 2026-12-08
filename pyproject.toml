@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=61", "wheel"]
-build-backend = "setuptools.build_meta"
+requires = ["uv_build>=0.10.11,<0.11"]
+build-backend = "uv_build"
 
 [project]
 name = "fracpaqpy"
@@ -30,13 +30,18 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = [
-    "pytest>=7.0",
-    "pytest-cov",
-    "build",
-]
 gui = [
     "PySide6>=6.5",
+]
+
+# Development tools: installed by `uv sync` (the dev group is uv's default),
+# or with pip >= 25.1:  pip install --group dev
+# The GUI extra is included so the Qt tests in tests/gui_qt run.
+[dependency-groups]
+dev = [
+    "fracpaqpy[gui]",
+    "pytest>=7.0",
+    "pytest-cov",
 ]
 
 [project.scripts]
@@ -45,12 +50,12 @@ fracpaqpy-convert-svg = "fracpaqpy.utils.convert_svg:main"
 [project.gui-scripts]
 fracpaqpy-gui = "fracpaqpy.gui:main"
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["fracpaqpy*"]
-
-[tool.setuptools.package-data]
-"fracpaqpy.gui" = ["resources/*.jpg", "resources/*.png", "resources/*.svg"]
+# Flat layout (fracpaqpy/ at the repository root, no src/).  uv_build puts
+# every file of the package in the wheel, including gui/resources (the SVG
+# logos and the 1024 px icon).
+[tool.uv.build-backend]
+module-name = "fracpaqpy"
+module-root = ""
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
