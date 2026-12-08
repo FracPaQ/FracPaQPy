@@ -34,6 +34,18 @@ jobs:
             exit 1
           fi
 
+      - name: Check the classifiers are valid on PyPI
+        run: |
+          uvx --python 3.12 --from trove-classifiers python - <<'EOF'
+          import sys, tomllib
+          from trove_classifiers import classifiers
+          bad = [c for c in tomllib.load(open("pyproject.toml", "rb"))["project"]["classifiers"]
+                 if c not in classifiers]
+          for c in bad:
+              print(f"::error::Invalid classifier in pyproject.toml: {c}")
+          sys.exit(1 if bad else 0)
+          EOF
+
       - name: Install system libraries for Qt (offscreen GUI tests)
         run: |
           sudo apt-get update
