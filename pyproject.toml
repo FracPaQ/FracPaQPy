@@ -29,6 +29,11 @@ dependencies = [
     "cmcrameri>=1.8",
 ]
 
+[project.urls]
+Homepage = "https://github.com/FracPaQ/FracPaQPy"
+Repository = "https://github.com/FracPaQ/FracPaQPy"
+Issues = "https://github.com/FracPaQ/FracPaQPy/issues"
+
 [project.optional-dependencies]
 gui = [
     "PySide6>=6.5",
