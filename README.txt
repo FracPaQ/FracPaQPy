@@ -68,71 +68,108 @@ Standard library modules used (no installation needed):
 INSTALLATION
 ================================================================================
 
-macOS / Linux
--------------
+There are two ways to install FracPaQPy: with uv (recommended) or with pip
+into an existing Python or conda environment.  Both use the same
+pyproject.toml.
 
-The recommended way to install FracPaQPy is with the provided Makefile:
+With uv (recommended, all platforms)
+------------------------------------
 
-  make install       Install the package in editable mode + dev tools
-  make test          Run the full test suite
-  make build         Build a distributable wheel
+uv (https://docs.astral.sh/uv/) creates a private environment for the project
+in a .venv folder and installs the exact package versions recorded in
+uv.lock, the versions the test suite was run with.  It does not touch your
+Anaconda or system Python.  Install uv once:
 
-Alternatively, install manually:
+  macOS / Linux:   curl -LsSf https://astral.sh/uv/install.sh | sh
+                   (or: brew install uv)
+  Windows:         powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+                   (or: winget install --id=astral-sh.uv -e)
 
-  pip install -e ".[dev]"
+Then, in the FracPaQPy folder:
 
-Windows
--------
+  uv sync                          Create .venv and install FracPaQPy (editable),
+                                   PySide6 for the GUI and the test tools
 
-The Makefile requires the Unix ``make`` utility, which is not available on
-a standard Windows installation.  Use the pip commands directly instead:
+Prefix commands with "uv run" to use that environment (no activation needed):
 
-  pip install -e ".[dev]"          Install the package + dev tools
-  pytest tests/                    Run the full test suite
-  python -m build                  Build a distributable wheel
+  uv run fracpaqpy-gui             Start the graphical interface
+  uv run python run_fracpaqpy.py   Run the stand-alone script
+  uv run pytest                    Run the test suite (see RUNNING THE TESTS)
 
-If you see an error mentioning ``Cannot import 'setuptools.backends.legacy'``,
-upgrade setuptools first:
+uv uses Python 3.12 (set in .python-version), taking it from your computer if
+present and downloading it otherwise.  To install only the package and the
+GUI, without the test tools: uv sync --no-dev --extra gui.
 
-  pip install --upgrade setuptools
+With pip (or into an Anaconda environment)
+------------------------------------------
 
-Then re-run the install command.
+Use "python -m pip" rather than plain "pip": it installs into the Python you
+are running, which avoids packages ending up in another environment.  With
+Anaconda, activate the environment first (Windows: in the Anaconda Prompt):
 
-All platforms
--------------
+  conda create -n fracpaqpy python=3.12      (once; optional)
+  conda activate fracpaqpy
+  python -m pip install -e ".[gui]"          FracPaQPy (editable) + PySide6
+
+Without ".[gui]" (python -m pip install -e .) you get the package only and
+the simpler tkinter window.  The test tools are a dependency group, not an
+extra; install them with
+
+  python -m pip install --group dev          (pip 25.1 or newer)
+  python -m pip install pytest pytest-cov    (any pip)
 
 All runtime dependencies (numpy, matplotlib, networkx, powerlaw, scipy,
-cmcrameri) are declared in pyproject.toml and installed automatically.  If
-you installed FracPaQPy before cmcrameri was added, install it once with
-"pip install cmcrameri" (without it, the length maps fall back to inferno).  The [dev] extras
-add pytest and the build tool.
+cmcrameri) are declared in pyproject.toml and installed automatically.  The
+package is built with the uv_build backend, which pip downloads on its own:
+uv itself is not needed for a pip install.
 
-For the graphical interface, add the [gui] extra (PySide6):
+Makefile (macOS / Linux)
+------------------------
 
-  pip install -e ".[gui]"
+The Makefile wraps the uv commands:
 
-To install everything at once:
+  make install       uv sync (package, GUI and test tools)
+  make test          Run the full test suite
+  make build         Build a wheel and source distribution in dist/
 
-  pip install -e ".[dev,gui]"
+Windows has no "make"; type the uv commands above instead.
 
-To use the Jupyter notebook workflow, also install:
+Jupyter notebook
+----------------
 
-  pip install notebook
+The notebook needs Jupyter, which is not a FracPaQPy dependency:
+
+  uv run --with notebook jupyter notebook FracPaQPy_notebook.ipynb
+  (pip: python -m pip install notebook)
+
+
+RUNNING THE TESTS
+================================================================================
+
+  uv run pytest -q                 (pip: python -m pytest -q)
+
+The GUI tests in tests/gui_qt need PySide6 (they are skipped without it).  On
+a computer without a display (e.g. a server), run them off screen:
+
+  QT_QPA_PLATFORM=offscreen uv run pytest -q          (macOS / Linux)
+  set "QT_QPA_PLATFORM=offscreen" && uv run pytest -q (Windows cmd)
 
 
 USING THE GRAPHICAL INTERFACE
 ================================================================================
 
 FracPaQPy has a desktop window laid out like the MATLAB FracPaQ GUI.  It uses
-Qt (PySide6, LGPL), an optional extra:
-
-  pip install -e ".[gui]"
+Qt (PySide6, LGPL), an optional extra installed by "uv sync" (pip:
+python -m pip install -e ".[gui]").
 
 Start it with any of:
 
-  python run_gui.py  [optional node or SVG file]
-  python -m fracpaqpy.gui
-  fracpaqpy-gui                    (after installation)
+  uv run fracpaqpy-gui  [optional node or SVG file]
+  uv run python run_gui.py  [optional node or SVG file]
+  uv run python -m fracpaqpy.gui
+
+With a pip/conda install, drop "uv run" (e.g. fracpaqpy-gui, or
+python run_gui.py) in the activated environment.
 
 If PySide6 is not installed, the same commands open a simpler tkinter window
 (fracpaqpy/gui/app.py).  It offers the original analyses, but not the newer
@@ -306,7 +343,8 @@ interactive, section-by-section analysis with inline plots.
 
   2. Open the notebook:
 
-       jupyter notebook FracPaQPy_notebook.ipynb
+       uv run --with notebook jupyter notebook FracPaQPy_notebook.ipynb
+       (pip/conda: jupyter notebook FracPaQPy_notebook.ipynb)
 
   3. Edit the configuration cell (Section 0) to set:
        - INPUT_FILE   Path to your fracture trace file (.txt or .svg)
@@ -334,7 +372,7 @@ QUICK START — STANDALONE SCRIPT
 
 For batch processing or non-interactive use:
 
-  python run_fracpaqpy.py
+  uv run python run_fracpaqpy.py       (pip/conda: python run_fracpaqpy.py)
 
 Edit the configuration section at the top of run_fracpaqpy.py to set input
 file, parameters, and output options.  Block toggles let you enable or disable
@@ -387,8 +425,9 @@ Convert an SVG file to FracPaQ node format (two equivalent forms):
   fracpaqpy-convert-svg input.svg
   python -m fracpaqpy.utils.convert_svg input.svg
 
-The first form (fracpaqpy-convert-svg) is available after installation via
-make install or pip install -e .
+The first form (fracpaqpy-convert-svg) is available after installation (uv
+sync, make install or python -m pip install -e .); with uv, prefix it with
+"uv run".
 
 Options:
 
