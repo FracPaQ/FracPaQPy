@@ -1,6 +1,6 @@
 """The Qt GUI end to end on Faults_LiDAR.txt: every controller action is
 reachable from the window, draws a figure (or a table), and the numbers it
-reports match the reference values in CLAUDE.md."""
+reports match the Faults_LiDAR.txt reference values."""
 import os
 
 import numpy as np
